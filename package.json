@@ -1,0 +1,19 @@
+{
+  "name": "niim-remote",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Control a Niimbot label printer remotely: HTTP API and MCP server over BlueZ",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@mmote/niimbluelib": "^0.49.1",
+    "@napi-rs/canvas": "^1.2.1",
+    "async-mutex": "^0.5.0",
+    "node-ble": "^1.13.0"
+  }
+}

@@ -1,0 +1,178 @@
+import http from "node:http";
+import { renderText, renderImage, renderProof, toPng, profile } from "./render.js";
+import { printCanvas, status, connectionState, printableAreaMm, shutdown } from "./printer.js";
+
+const PORT = Number(process.env.PORT ?? 8740);
+const HOST = process.env.HOST ?? "0.0.0.0";
+const MAX_BODY = 10 * 1024 * 1024;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new HttpError(413, "body too large (max 10 MB)"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function send(res, status, body, type = "application/json") {
+  const data = type === "application/json" ? JSON.stringify(body, null, 2) + "\n" : body;
+  res.writeHead(status, { "Content-Type": type, "Access-Control-Allow-Origin": "*" });
+  res.end(data);
+}
+
+const truthy = (v) => v === true || v === 1 || ["1", "true", "yes", "on"].includes(String(v).toLowerCase());
+
+async function labelFromRequest(req, url) {
+  const q = Object.fromEntries(url.searchParams);
+  const type = (req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  let opts = { ...q };
+  let image;
+  if (req.method === "POST") {
+    const body = await readBody(req);
+    if (type === "application/json") {
+      try {
+        opts = { ...q, ...JSON.parse(body.toString("utf8") || "{}") };
+      } catch {
+        throw new HttpError(400, "invalid JSON");
+      }
+      if (opts.image) image = Buffer.from(String(opts.image).replace(/^data:[^,]*,/, ""), "base64");
+    } else if (type.startsWith("image/") || type === "application/octet-stream") {
+      image = body;
+    } else if (body.length) {
+      opts.text = body.toString("utf8");
+    }
+  }
+  const quantity = opts.quantity === undefined ? 1 : Number(opts.quantity);
+  let canvas;
+  if (image) {
+    try {
+      canvas = await renderImage(image);
+    } catch (e) {
+      throw new HttpError(400, `could not read image: ${e.message}`);
+    }
+  } else if (opts.text && String(opts.text).trim()) {
+    canvas = renderText(String(opts.text), { border: truthy(opts.border), bold: truthy(opts.bold) });
+  } else {
+    throw new HttpError(400, 'send "text" or an image');
+  }
+  return { canvas, quantity };
+}
+
+const INDEX_HTML = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Label printer</title>
+<style>body{font:16px system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem}textarea{width:100%;font:inherit}
+img{border:1px solid #ccc;image-rendering:pixelated;width:100%;margin:1rem 0}button{font:inherit;padding:.4rem 1rem}code{font-size:.85em}</style>
+<h1>Label printer</h1>
+<textarea id="t" rows="2" placeholder="Hello">Hello</textarea>
+<label><input type="checkbox" id="b"> Border</label> <label><input type="checkbox" id="w"> Bold</label>
+<label>Copies <input type="number" id="q" value="1" min="1" max="20" style="width:3rem"></label>
+<img id="p" alt="preview">
+<button id="go">Print</button> <span id="s"></span>
+<p><code>curl -d "Hello" http://HOST/print</code> &middot; <a href="/status">status</a> &middot; <a href="/api">API</a></p>
+<script>
+const $=id=>document.getElementById(id);
+const qs=()=>new URLSearchParams({text:$('t').value,border:$('b').checked,bold:$('w').checked});
+const upd=()=>{ if($('t').value.trim()) $('p').src='/preview?'+qs(); };
+for(const id of ['t','b','w']) $(id).addEventListener('input',upd); upd();
+document.querySelector('code').textContent=document.querySelector('code').textContent.replace('HOST',location.host);
+$('go').onclick=async()=>{ $('s').textContent='Printing...'; $('go').disabled=true;
+  const r=await fetch('/print?'+qs()+'&quantity='+$('q').value,{method:'POST'}); const j=await r.json();
+  $('s').textContent=r.ok?'Printed '+j.printed+' in '+j.seconds+'s':'Error: '+j.error; $('go').disabled=false; };
+</script>`;
+
+const API_DOC = {
+  name: "niim-remote",
+  label_size_mm: profile.label_mm,
+  printable_area_mm: printableAreaMm(),
+  endpoints: {
+    "GET /": "web page: type a label, preview, print",
+    "GET /status": "battery, labels left, reachability (connects to the printer)",
+    "GET /health": "server health, no printer contact",
+    "GET /preview?text=...&border=1&bold=1": "PNG of the label as it will print",
+    "POST /preview": "same body as /print, returns PNG",
+    "POST /print": 'JSON {"text": "...", "border": true, "bold": false, "quantity": 1}, or {"image": "<base64>"}; or a text/plain or image/* body. Options can also go in the query string.',
+    "POST /print/proof": "print the calibration proof label",
+  },
+  examples: [
+    'curl -d "Hello" http://HOST:PORT/print',
+    "curl -d 'Line one\\nLine two' 'http://HOST:PORT/print?border=1'",
+    "curl --data-binary @logo.png -H 'Content-Type: image/png' http://HOST:PORT/print",
+  ],
+};
+
+async function route(req, res) {
+  const url = new URL(req.url, "http://localhost");
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "*",
+    });
+    return res.end();
+  }
+
+  if (req.method === "GET" && path === "/") {
+    return (req.headers.accept ?? "").includes("text/html")
+      ? send(res, 200, INDEX_HTML, "text/html; charset=utf-8")
+      : send(res, 200, API_DOC);
+  }
+  if (req.method === "GET" && path === "/api") return send(res, 200, API_DOC);
+  if (req.method === "GET" && path === "/health") return send(res, 200, { ok: true, ...connectionState() });
+  if (req.method === "GET" && path === "/status") {
+    const s = await status();
+    return send(res, s.online ? 200 : 503, s);
+  }
+  if (path === "/preview" && (req.method === "GET" || req.method === "POST")) {
+    const { canvas } = await labelFromRequest(req, url);
+    return send(res, 200, toPng(canvas), "image/png");
+  }
+  if (req.method === "POST" && path === "/print") {
+    const { canvas, quantity } = await labelFromRequest(req, url);
+    return send(res, 200, await printCanvas(canvas, { quantity }));
+  }
+  if (req.method === "POST" && path === "/print/proof") {
+    return send(res, 200, await printCanvas(renderProof()));
+  }
+  throw new HttpError(404, "not found; see GET /api");
+}
+
+const server = http.createServer(async (req, res) => {
+  const started = Date.now();
+  try {
+    await route(req, res);
+  } catch (e) {
+    const status = e.status ?? 500;
+    if (!res.headersSent) send(res, status, { error: e.message });
+    if (status >= 500) console.error(e);
+  } finally {
+    console.log(`${req.socket.remoteAddress} ${req.method} ${req.url} ${res.statusCode} ${Date.now() - started}ms`);
+  }
+});
+
+server.listen(PORT, HOST, () => console.log(`listening on ${HOST}:${PORT}, printer ${process.env.PRINTER || "auto"}`));
+
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, async () => {
+    console.log(`${sig}, shutting down`);
+    server.close();
+    await shutdown();
+    process.exit(0);
+  });
+}

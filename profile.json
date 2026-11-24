@@ -1,0 +1,17 @@
+{
+  "print_task": "D110",
+  "print_direction": "left",
+  "density": 3,
+  "label_mm": [
+    30,
+    15
+  ],
+  "image_px": [
+    240,
+    96
+  ],
+  "offset_px": 4,
+  "end_margin_px": 18,
+  "top_margin_px": 0,
+  "bottom_margin_px": 3
+}
