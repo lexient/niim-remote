@@ -15,5 +15,9 @@
     "@napi-rs/canvas": "^1.2.1",
     "async-mutex": "^0.5.0",
     "node-ble": "^1.13.0"
+  },
+  "overrides": {
+    "usocket": "file:./stubs/usocket",
+    "xml2js": "^0.6.2"
   }
 }

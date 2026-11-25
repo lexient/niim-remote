@@ -6,9 +6,32 @@ An HTTP API and a small web page for printing labels over Bluetooth.
 
 ## Run
 
+Needs a Linux host with BlueZ and Docker.
+
 ```sh
-npm install
-PRINTER=D110-XXXXXXXXXX npm start
+cp .env.example .env
+docker compose up -d --build
 ```
 
-Open `http://localhost:8740`. `profile.json` holds the label size and print settings. The defaults suit a D110 with 30 x 15 mm labels.
+Open `http://localhost:8740`.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `PRINTER` | first printer found | Bluetooth name or MAC address |
+| `PORT` | `8740` | |
+| `DBUS_DIR` | `/run/dbus` | directory holding the host's system bus socket |
+| `RUN_AS` | `0:0` | user and group for the container |
+| `IDLE_DISCONNECT_S` | `120` | disconnect after this many idle seconds |
+
+`profile.json` holds the label size and print settings. The defaults suit a D110 with 30 x 15 mm labels.
+
+## API
+
+```sh
+curl -d "Hello" http://localhost:8740/print
+curl "http://localhost:8740/preview?text=Hello" -o preview.png
+```
+
+`GET /api` lists every endpoint.

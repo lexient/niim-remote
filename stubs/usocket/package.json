@@ -1,0 +1,2 @@
+{ "name": "usocket", "version": "0.3.0", "private": true, "main": "index.js",
+  "description": "Stub: dbus-next falls back to net sockets when usocket fails to load. Replaces the native add-on and its node-gyp build chain." }

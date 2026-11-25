@@ -1,0 +1,27 @@
+services:
+  niim-remote:
+    build: .
+    image: niim-remote
+    restart: unless-stopped
+    user: "${RUN_AS:-0:0}"
+    ports:
+      - "${PORT:-8740}:8740"
+    environment:
+      PRINTER: ${PRINTER:-}
+      DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
+      IDLE_DISCONNECT_S: ${IDLE_DISCONNECT_S:-120}
+    volumes:
+      - ${DBUS_DIR:-/run/dbus}:/run/dbus:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8740/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
