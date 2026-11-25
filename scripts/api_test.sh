@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -uo pipefail
+BASE=${1:-http://127.0.0.1:8740}
+PNG='iVBORw0KGgoAAAANSUhEUgAAADAAAAAYCAYAAAC8/X7cAAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAFjSURBVFiF1Zc9ioNAGIa/zCyazkNY2KSIpNAjJCew9AiWg5VljpQcIIKChBQWknMEoiK8qXZZd3Vdf8joC9PJM/PMDOP3rQCAFhwmewFjs3iBj64P0jSl0+lEcRxTFEVERGTbNtm2Tfv9njabzTvW2R605Pl8QggBzjmIqHFwzuH7PsqybMN8pY3Rd/ziNk12u91gGMa/oaZp4nq9zkPg8XhA1/XeYF3XURSFfAHP8wbDhRByBcIwBGNsMJwxhsvlIk/AcZzRE7iu+1aB2n8gy7LRr9oUjF75bqNp2ugd0jRN3gms1+vRGzIFo09qAtvtdjRwCkafLF6gdqmyLIOqqoPvp6IouN/v8p5RAAiCYDD8eDw2Lv6tAnmeY7fb9QabpomqquQLAECSJH9WoT8H53w+xdxnyrKE7/ud5bQQQmo5vUJHT5ymKZ3PZ4qiqNbQWJZFh8NBekPTKTD3LL4nXrzAC0vNp37aHS2YAAAAAElFTkSuQmCC'
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+pass=0; fail=0
+
+check() {
+  local name=$1 want=$2 type=$3; shift 3
+  local got; got=$(curl -sS -m 120 -o "$TMP/out" -w '%{http_code} %{content_type}' "$@" 2>&1)
+  if [[ $got == "$want $type"* ]]; then pass=$((pass+1)); printf 'ok    %s\n' "$name"
+  else fail=$((fail+1)); printf 'FAIL  %s: got %s: %s\n' "$name" "$got" "$(head -c 200 "$TMP/out")"; fi
+}
+J=(-H 'Content-Type: application/json')
+echo "$PNG" | base64 -d > "$TMP/t.png"
+
+check "GET /health"               200 application/json "$BASE/health"
+check "GET /api"                  200 application/json "$BASE/api"
+check "GET / (html)"              200 text/html -H 'Accept: text/html' "$BASE/"
+check "GET /preview?text"         200 image/png "$BASE/preview?text=Hi&border=1&bold=1"
+check "POST /preview json text"   200 image/png "${J[@]}" -d '{"text":"Jam\nJars","border":true}' "$BASE/preview"
+check "POST /preview text/plain"  200 image/png -H 'Content-Type: text/plain' -d 'Hello there' "$BASE/preview"
+check "POST /preview image/png"   200 image/png -H 'Content-Type: image/png' --data-binary @"$TMP/t.png" "$BASE/preview"
+check "POST /preview json image"  200 image/png "${J[@]}" -d "{\"image\":\"data:image/png;base64,$PNG\"}" "$BASE/preview"
+check "bad image -> 400"          400 application/json -H 'Content-Type: image/png' --data-binary notanimage "$BASE/preview"
+check "bad json -> 400"           400 application/json "${J[@]}" -d '{oops' "$BASE/preview"
+check "empty text -> 400"         400 application/json "${J[@]}" -d '{"text":"  "}' "$BASE/preview"
+check "quantity 0 -> 400"         400 application/json "${J[@]}" -d '{"text":"x","quantity":0}' "$BASE/print"
+check "quantity 21 -> 400"        400 application/json "${J[@]}" -d '{"text":"x","quantity":21}' "$BASE/print"
+check "unknown path -> 404"       404 application/json "$BASE/nope"
+check "GET /mcp -> 405"           405 application/json "$BASE/mcp"
+check "OPTIONS -> 204"            204 "" -X OPTIONS "$BASE/print"
+
+mcp() {
+  local name=$1 assert=$2 body=$3
+  local out; out=$(curl -sS -m 120 -X POST "$BASE/mcp" "${J[@]}" -H 'Accept: application/json, text/event-stream' -d "$body" | sed -n 's/^data: //p')
+  if python3 -c "import json,sys; r=json.loads(sys.argv[1]).get('result',{}); sys.exit(0 if ($assert) else 1)" "$out" 2>/dev/null
+  then pass=$((pass+1)); printf 'ok    %s\n' "$name"
+  else fail=$((fail+1)); printf 'FAIL  %s: %s\n' "$name" "${out:0:300}"; fi
+}
+call() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$1" "$2"; }
+
+mcp "mcp initialize" "r['serverInfo']['name']=='niim-remote' and 'preview' in r.get('instructions','')" \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+mcp "mcp tools/list" "sorted(t['name'] for t in r['tools'])==['preview','print','printer_status']" \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+mcp "mcp preview text"         "r['content'][0]['mimeType']=='image/png'" "$(call preview '{"text":"Hello","border":true}')"
+mcp "mcp preview image"        "r['content'][0]['mimeType']=='image/png'" "$(call preview "{\"image\":\"$PNG\"}")"
+mcp "mcp preview nothing"      "r.get('isError')" "$(call preview '{}')"
+mcp "mcp preview both"         "r.get('isError')" "$(call preview "{\"text\":\"x\",\"image\":\"$PNG\"}")"
+mcp "mcp preview bad image"    "r.get('isError')" "$(call preview '{"image":"bm90YW5pbWFnZQ=="}')"
+mcp "mcp print copies 50"      "r.get('isError')" "$(call print '{"text":"x","copies":50}')"
+mcp "mcp printer_status"       "'online' in json.loads(r['content'][0]['text'])" "$(call printer_status '{}')"
+
+if [[ ${2:-} == print ]]; then
+  mcp "mcp print text (prints 1)"     "not r.get('isError') and 'Printed 1' in r['content'][0]['text']" "$(call print '{"text":"API test","border":true}')"
+  mcp "mcp print image (prints 2)"    "not r.get('isError') and 'Printed 2' in r['content'][0]['text']" "$(call print "{\"image\":\"$PNG\",\"copies\":2}")"
+fi
+
+echo "$pass passed, $fail failed"
+[[ $fail -eq 0 ]]

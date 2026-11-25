@@ -2,7 +2,7 @@
 
 Control your Niimbot label printer remotely.
 
-An HTTP API and a small web page for printing labels over Bluetooth.
+An HTTP API, a small web page and an MCP server for printing labels over Bluetooth.
 
 ## Run
 
@@ -35,3 +35,11 @@ curl "http://localhost:8740/preview?text=Hello" -o preview.png
 ```
 
 `GET /api` lists every endpoint.
+
+## MCP
+
+```sh
+claude mcp add --transport http niimbot http://localhost:8740/mcp
+```
+
+Tools: `preview`, `print`, `printer_status`. Labels can be plain text or an image.

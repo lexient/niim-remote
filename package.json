@@ -5,16 +5,19 @@
   "type": "module",
   "description": "Control a Niimbot label printer remotely: HTTP API and MCP server over BlueZ",
   "scripts": {
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "test": "scripts/api_test.sh"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
     "@mmote/niimbluelib": "^0.49.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^1.2.1",
     "async-mutex": "^0.5.0",
-    "node-ble": "^1.13.0"
+    "node-ble": "^1.13.0",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "usocket": "file:./stubs/usocket",

@@ -1,4 +1,7 @@
 import http from "node:http";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
 import { renderText, renderImage, renderProof, toPng, profile } from "./render.js";
 import { printCanvas, status, connectionState, printableAreaMm, shutdown } from "./printer.js";
 
@@ -73,6 +76,93 @@ async function labelFromRequest(req, url) {
   return { canvas, quantity };
 }
 
+function buildMcpServer() {
+  const [len, wid] = printableAreaMm();
+  const server = new McpServer(
+    { name: "niim-remote", version: "1.0.0" },
+    {
+      instructions:
+        `Prints ${profile.label_mm[0]} x ${profile.label_mm[1]} mm stickers (printable area about ${len} x ${wid} mm) ` +
+        "on a thermal label printer. Black only, no grey. " +
+        "Every print uses a real label, so call preview first unless the request is clear. " +
+        "Short text (1-3 words or 2 short lines) prints largest.",
+    },
+  );
+
+  const label = {
+    text: z.string().max(200).optional().describe('Label text; "\\n" for a new line. Long text wraps and shrinks to fit.'),
+    image: z.string().optional().describe("Instead of text: a base64 PNG, JPEG, WebP or GIF, scaled to fit"),
+    border: z.boolean().optional().describe("Box around the text"),
+    bold: z.boolean().optional(),
+  };
+
+  async function render({ text, image, border, bold }) {
+    const given = [text?.trim() && "text", image && "image"].filter(Boolean);
+    if (given.length !== 1) throw new Error("send exactly one of text or image");
+    if (image) return renderImage(Buffer.from(image.replace(/^data:[^,]*,/, ""), "base64"));
+    return renderText(text, { border, bold });
+  }
+
+  function picture(canvas) {
+    return [{ type: "image", mimeType: "image/png", data: toPng(canvas).toString("base64") }];
+  }
+
+  server.registerTool(
+    "preview",
+    {
+      description: "Show the label as it will be sent to the printer, without printing.",
+      inputSchema: label,
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => ({ content: picture(await render(args)) }),
+  );
+
+  server.registerTool(
+    "print",
+    {
+      description: "Print a label.",
+      inputSchema: { ...label, copies: z.number().int().min(1).max(20).optional().describe("Default 1") },
+      annotations: { destructiveHint: false },
+    },
+    async ({ copies, ...args }) => {
+      const canvas = await render(args);
+      const r = await printCanvas(canvas, { quantity: copies ?? 1 });
+      return { content: [{ type: "text", text: `Printed ${r.printed} label(s) in ${r.seconds}s.` }] };
+    },
+  );
+
+  server.registerTool(
+    "printer_status",
+    {
+      description: "Battery, labels left on the roll, and whether the printer is reachable.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => ({ content: [{ type: "text", text: JSON.stringify(await status(), null, 2) }] }),
+  );
+
+  return server;
+}
+
+async function handleMcp(req, res) {
+  if (req.method !== "POST") {
+    return send(res, 405, { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
+  }
+  let body;
+  try {
+    body = JSON.parse((await readBody(req)).toString("utf8"));
+  } catch {
+    return send(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null });
+  }
+  const server = buildMcpServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  res.on("close", () => {
+    transport.close();
+    server.close();
+  });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, body);
+}
+
 const INDEX_HTML = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Label printer</title>
 <style>body{font:16px system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem}textarea{width:100%;font:inherit}
@@ -83,7 +173,7 @@ img{border:1px solid #ccc;image-rendering:pixelated;width:100%;margin:1rem 0}but
 <label>Copies <input type="number" id="q" value="1" min="1" max="20" style="width:3rem"></label>
 <img id="p" alt="preview">
 <button id="go">Print</button> <span id="s"></span>
-<p><code>curl -d "Hello" http://HOST/print</code> &middot; <a href="/status">status</a> &middot; <a href="/api">API</a></p>
+<p><code>curl -d "Hello" http://HOST/print</code> &middot; <a href="/status">status</a> &middot; <a href="/api">API</a> &middot; MCP at <code>/mcp</code></p>
 <script>
 const $=id=>document.getElementById(id);
 const qs=()=>new URLSearchParams({text:$('t').value,border:$('b').checked,bold:$('w').checked});
@@ -107,6 +197,7 @@ const API_DOC = {
     "POST /preview": "same body as /print, returns PNG",
     "POST /print": 'JSON {"text": "...", "border": true, "bold": false, "quantity": 1}, or {"image": "<base64>"}; or a text/plain or image/* body. Options can also go in the query string.',
     "POST /print/proof": "print the calibration proof label",
+    "POST /mcp": "MCP (Streamable HTTP, stateless). Tools: preview, print, printer_status",
   },
   examples: [
     'curl -d "Hello" http://HOST:PORT/print',
@@ -127,6 +218,7 @@ async function route(req, res) {
     });
     return res.end();
   }
+  if (path === "/mcp") return handleMcp(req, res);
 
   if (req.method === "GET" && path === "/") {
     return (req.headers.accept ?? "").includes("text/html")
