@@ -8,10 +8,12 @@ const { ImageEncoder, PageColorType, LabelType } = require("@mmote/niimbluelib")
 
 const IDLE_DISCONNECT_MS = Number(process.env.IDLE_DISCONNECT_S ?? 120) * 1000;
 const MAX_QUANTITY = Number(process.env.MAX_QUANTITY ?? 20);
+const KEEPALIVE_MS = Number(process.env.KEEPALIVE_MIN ?? 0) * 60_000;
 
 const client = new NiimbotBluezClient(process.env.PRINTER || "");
 const jobs = new Mutex();
 let idleTimer;
+let keepaliveTimer;
 let lastError;
 
 client.on("disconnect", () => console.log("printer disconnected"));
@@ -27,6 +29,19 @@ function scheduleIdleDisconnect() {
       client.disconnect();
     }
   }, IDLE_DISCONNECT_MS);
+}
+
+function scheduleKeepalive() {
+  if (!(KEEPALIVE_MS > 0)) return;
+  clearTimeout(keepaliveTimer);
+  keepaliveTimer = setTimeout(async () => {
+    try {
+      await withPrinter(() => client.fetchHeartbeatData());
+      console.log("keep-alive ok");
+    } catch (e) {
+      console.log(`keep-alive failed: ${e.message}`);
+    }
+  }, KEEPALIVE_MS);
 }
 
 function withTimeout(promise, ms, what) {
@@ -60,6 +75,7 @@ async function withPrinter(fn) {
       throw e;
     } finally {
       scheduleIdleDisconnect();
+      scheduleKeepalive();
     }
   });
 }
@@ -140,7 +156,10 @@ export function connectionState() {
   return { connected: client.isConnected(), busy: jobs.isLocked(), last_error: lastError };
 }
 
+scheduleKeepalive();
+
 export async function shutdown() {
   clearTimeout(idleTimer);
+  clearTimeout(keepaliveTimer);
   await client.disconnect().catch(() => {});
 }

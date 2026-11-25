@@ -10,6 +10,7 @@ services:
       PRINTER: ${PRINTER:-}
       DBUS_SYSTEM_BUS_ADDRESS: unix:path=/run/dbus/system_bus_socket
       IDLE_DISCONNECT_S: ${IDLE_DISCONNECT_S:-120}
+      KEEPALIVE_MIN: ${KEEPALIVE_MIN:-0}
     volumes:
       - ${DBUS_DIR:-/run/dbus}:/run/dbus:ro
     read_only: true

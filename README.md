@@ -24,6 +24,7 @@ Open `http://localhost:8740`.
 | `DBUS_DIR` | `/run/dbus` | directory holding the host's system bus socket |
 | `RUN_AS` | `0:0` | user and group for the container |
 | `IDLE_DISCONNECT_S` | `120` | disconnect after this many idle seconds |
+| `KEEPALIVE_MIN` | `0` | connect briefly after this many idle minutes so the printer doesn't switch off |
 
 `profile.json` holds the label size and print settings. The defaults suit a D110 with 30 x 15 mm labels.
 
