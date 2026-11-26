@@ -2,7 +2,7 @@ import http from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { renderText, renderImage, renderProof, toPng, profile } from "./render.js";
+import { renderText, renderImage, renderProof, renderRealistic, toPng, profile } from "./render.js";
 import { printCanvas, status, connectionState, printableAreaMm, shutdown } from "./printer.js";
 
 const PORT = Number(process.env.PORT ?? 8740);
@@ -32,9 +32,9 @@ function readBody(req) {
   });
 }
 
-function send(res, status, body, type = "application/json") {
+function send(res, status, body, type = "application/json", headers = {}) {
   const data = type === "application/json" ? JSON.stringify(body, null, 2) + "\n" : body;
-  res.writeHead(status, { "Content-Type": type, "Access-Control-Allow-Origin": "*" });
+  res.writeHead(status, { "Content-Type": type, "Access-Control-Allow-Origin": "*", ...headers });
   res.end(data);
 }
 
@@ -73,7 +73,7 @@ async function labelFromRequest(req, url) {
   } else {
     throw new HttpError(400, 'send "text" or an image');
   }
-  return { canvas, quantity };
+  return { canvas, quantity, opts };
 }
 
 function buildMcpServer() {
@@ -85,6 +85,7 @@ function buildMcpServer() {
         `Prints ${profile.label_mm[0]} x ${profile.label_mm[1]} mm stickers (printable area about ${len} x ${wid} mm) ` +
         "on a thermal label printer. Black only, no grey. " +
         "Every print uses a real label, so call preview first unless the request is clear. " +
+        "Previews closely match real prints; fix anything listed under Warnings before printing. " +
         "Short text (1-3 words or 2 short lines) prints largest.",
     },
   );
@@ -103,31 +104,35 @@ function buildMcpServer() {
     return renderText(text, { border, bold });
   }
 
-  function picture(canvas) {
-    return [{ type: "image", mimeType: "image/png", data: toPng(canvas).toString("base64") }];
+  function simulation(canvas) {
+    const { canvas: sim, warnings } = renderRealistic(canvas);
+    return [
+      { type: "image", mimeType: "image/png", data: toPng(sim).toString("base64") },
+      { type: "text", text: warnings.length ? `Warnings:\n- ${warnings.join("\n- ")}` : "No print problems spotted." },
+    ];
   }
 
   server.registerTool(
     "preview",
     {
-      description: "Show the label as it will be sent to the printer, without printing.",
+      description: "Show how a label will look when printed, without printing. Returns a picture of the sticker and any warnings.",
       inputSchema: label,
       annotations: { readOnlyHint: true },
     },
-    async (args) => ({ content: picture(await render(args)) }),
+    async (args) => ({ content: simulation(await render(args)) }),
   );
 
   server.registerTool(
     "print",
     {
-      description: "Print a label.",
+      description: "Print a label. Returns a picture of what was printed.",
       inputSchema: { ...label, copies: z.number().int().min(1).max(20).optional().describe("Default 1") },
       annotations: { destructiveHint: false },
     },
     async ({ copies, ...args }) => {
       const canvas = await render(args);
       const r = await printCanvas(canvas, { quantity: copies ?? 1 });
-      return { content: [{ type: "text", text: `Printed ${r.printed} label(s) in ${r.seconds}s.` }] };
+      return { content: [{ type: "text", text: `Printed ${r.printed} label(s) in ${r.seconds}s.` }, ...simulation(canvas)] };
     },
   );
 
@@ -166,18 +171,22 @@ async function handleMcp(req, res) {
 const INDEX_HTML = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Label printer</title>
 <style>body{font:16px system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem}textarea{width:100%;font:inherit}
-img{border:1px solid #ccc;image-rendering:pixelated;width:100%;margin:1rem 0}button{font:inherit;padding:.4rem 1rem}code{font-size:.85em}</style>
+img{width:100%;margin:1rem 0 .3rem}button{font:inherit;padding:.4rem 1rem}code{font-size:.85em}</style>
 <h1>Label printer</h1>
 <textarea id="t" rows="2" placeholder="Hello">Hello</textarea>
 <label><input type="checkbox" id="b"> Border</label> <label><input type="checkbox" id="w"> Bold</label>
 <label>Copies <input type="number" id="q" value="1" min="1" max="20" style="width:3rem"></label>
-<img id="p" alt="preview">
+<img id="p" alt="preview"><div id="warn" style="color:#a40;font-size:.9em"></div>
 <button id="go">Print</button> <span id="s"></span>
 <p><code>curl -d "Hello" http://HOST/print</code> &middot; <a href="/status">status</a> &middot; <a href="/api">API</a> &middot; MCP at <code>/mcp</code></p>
 <script>
 const $=id=>document.getElementById(id);
 const qs=()=>new URLSearchParams({text:$('t').value,border:$('b').checked,bold:$('w').checked});
-const upd=()=>{ if($('t').value.trim()) $('p').src='/preview?'+qs(); };
+let pv=0;
+const upd=async()=>{ if(!$('t').value.trim()) return; const n=++pv;
+  const r=await fetch('/preview?'+qs()+'&realistic=1'); if(n!==pv||!r.ok) return;
+  const w=JSON.parse(r.headers.get('X-Label-Warnings')||'[]'); $('warn').textContent=w.join(' ');
+  const old=$('p').src; $('p').src=URL.createObjectURL(await r.blob()); if(old.startsWith('blob:')) URL.revokeObjectURL(old); };
 for(const id of ['t','b','w']) $(id).addEventListener('input',upd); upd();
 document.querySelector('code').textContent=document.querySelector('code').textContent.replace('HOST',location.host);
 $('go').onclick=async()=>{ $('s').textContent='Printing...'; $('go').disabled=true;
@@ -193,8 +202,9 @@ const API_DOC = {
     "GET /": "web page: type a label, preview, print",
     "GET /status": "battery, labels left, reachability (connects to the printer)",
     "GET /health": "server health, no printer contact",
-    "GET /preview?text=...&border=1&bold=1": "PNG of the label as it will print",
-    "POST /preview": "same body as /print, returns PNG",
+    "GET /preview?text=...&border=1&bold=1": "PNG of the exact bitmap sent to the printer",
+    "GET /preview?text=...&realistic=1": "PNG simulating the printed sticker on its backing; warnings in the X-Label-Warnings header (JSON array)",
+    "POST /preview": "same body as /print, returns PNG (add ?realistic=1 for the simulation)",
     "POST /print": 'JSON {"text": "...", "border": true, "bold": false, "quantity": 1}, or {"image": "<base64>"}; or a text/plain or image/* body. Options can also go in the query string.',
     "POST /print/proof": "print the calibration proof label",
     "POST /mcp": "MCP (Streamable HTTP, stateless). Tools: preview, print, printer_status",
@@ -232,8 +242,13 @@ async function route(req, res) {
     return send(res, s.online ? 200 : 503, s);
   }
   if (path === "/preview" && (req.method === "GET" || req.method === "POST")) {
-    const { canvas } = await labelFromRequest(req, url);
-    return send(res, 200, toPng(canvas), "image/png");
+    const { canvas, opts } = await labelFromRequest(req, url);
+    if (!truthy(opts.realistic)) return send(res, 200, toPng(canvas), "image/png");
+    const { canvas: sim, warnings } = renderRealistic(canvas);
+    return send(res, 200, toPng(sim), "image/png", {
+      "X-Label-Warnings": JSON.stringify(warnings),
+      "Access-Control-Expose-Headers": "X-Label-Warnings",
+    });
   }
   if (req.method === "POST" && path === "/print") {
     const { canvas, quantity } = await labelFromRequest(req, url);

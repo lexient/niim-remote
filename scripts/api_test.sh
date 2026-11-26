@@ -22,6 +22,10 @@ check "POST /preview json text"   200 image/png "${J[@]}" -d '{"text":"Jam\nJars
 check "POST /preview text/plain"  200 image/png -H 'Content-Type: text/plain' -d 'Hello there' "$BASE/preview"
 check "POST /preview image/png"   200 image/png -H 'Content-Type: image/png' --data-binary @"$TMP/t.png" "$BASE/preview"
 check "POST /preview json image"  200 image/png "${J[@]}" -d "{\"image\":\"data:image/png;base64,$PNG\"}" "$BASE/preview"
+check "GET /preview realistic"     200 image/png "$BASE/preview?text=Hi&realistic=1"
+check "POST /preview image realistic" 200 image/png -H 'Content-Type: image/png' --data-binary @"$TMP/t.png" "$BASE/preview?realistic=1"
+w=$(curl -sS -m 60 -o /dev/null -D - "$BASE/preview?realistic=1&text=$(python3 -c 'import urllib.parse;print(urllib.parse.quote("word "*40))')" | tr -d '\r' | sed -n 's/^[Xx]-[Ll]abel-[Ww]arnings: //p')
+if [[ $w == '['*'"'* ]]; then pass=$((pass+1)); echo "ok    realistic warnings header ($w)" | cut -c1-110; else fail=$((fail+1)); echo "FAIL  realistic warnings header: '$w'"; fi
 check "bad image -> 400"          400 application/json -H 'Content-Type: image/png' --data-binary notanimage "$BASE/preview"
 check "bad json -> 400"           400 application/json "${J[@]}" -d '{oops' "$BASE/preview"
 check "empty text -> 400"         400 application/json "${J[@]}" -d '{"text":"  "}' "$BASE/preview"
@@ -44,8 +48,8 @@ mcp "mcp initialize" "r['serverInfo']['name']=='niim-remote' and 'preview' in r.
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
 mcp "mcp tools/list" "sorted(t['name'] for t in r['tools'])==['preview','print','printer_status']" \
   '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-mcp "mcp preview text"         "r['content'][0]['mimeType']=='image/png'" "$(call preview '{"text":"Hello","border":true}')"
-mcp "mcp preview image"        "r['content'][0]['mimeType']=='image/png'" "$(call preview "{\"image\":\"$PNG\"}")"
+mcp "mcp preview text"         "r['content'][0]['mimeType']=='image/png' and r['content'][1]['type']=='text'" "$(call preview '{"text":"Hello","border":true}')"
+mcp "mcp preview image"        "r['content'][0]['mimeType']=='image/png' and 'grey' not in r['content'][1]['text']" "$(call preview "{\"image\":\"$PNG\"}")"
 mcp "mcp preview nothing"      "r.get('isError')" "$(call preview '{}')"
 mcp "mcp preview both"         "r.get('isError')" "$(call preview "{\"text\":\"x\",\"image\":\"$PNG\"}")"
 mcp "mcp preview bad image"    "r.get('isError')" "$(call preview '{"image":"bm90YW5pbWFnZQ=="}')"
@@ -53,8 +57,8 @@ mcp "mcp print copies 50"      "r.get('isError')" "$(call print '{"text":"x","co
 mcp "mcp printer_status"       "'online' in json.loads(r['content'][0]['text'])" "$(call printer_status '{}')"
 
 if [[ ${2:-} == print ]]; then
-  mcp "mcp print text (prints 1)"     "not r.get('isError') and 'Printed 1' in r['content'][0]['text']" "$(call print '{"text":"API test","border":true}')"
-  mcp "mcp print image (prints 2)"    "not r.get('isError') and 'Printed 2' in r['content'][0]['text']" "$(call print "{\"image\":\"$PNG\",\"copies\":2}")"
+  mcp "mcp print text (prints 1)"     "not r.get('isError') and 'Printed 1' in r['content'][0]['text'] and r['content'][1]['mimeType']=='image/png'" "$(call print '{"text":"API test","border":true}')"
+  mcp "mcp print image (prints 2)"    "not r.get('isError') and 'Printed 2' in r['content'][0]['text'] and r['content'][1]['mimeType']=='image/png'" "$(call print "{\"image\":\"$PNG\",\"copies\":2}")"
 fi
 
 echo "$pass passed, $fail failed"
