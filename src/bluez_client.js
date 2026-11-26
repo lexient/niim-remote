@@ -4,6 +4,7 @@ import nodeBle from "node-ble";
 const require = createRequire(import.meta.url);
 const { NiimbotAbstractClient, ConnectResult, ConnectEvent, DisconnectEvent, RawPacketSentEvent, Utils } =
   require("@mmote/niimbluelib");
+const { Message } = createRequire(require.resolve("node-ble"))("dbus-next");
 
 const SERVICE = "e7810a71-73ae-499d-8c15-faa9aef0c3f2";
 const CHARACTERISTIC = "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f";
@@ -14,6 +15,7 @@ let session;
 function bluetooth() {
   if (!session) {
     const s = nodeBle.createBluetooth();
+    s.devices = new Map();
     s.bluetooth.dbus.on("error", (err) => {
       console.error(`D-Bus error: ${err.message}`);
       if (session === s) session = undefined;
@@ -24,6 +26,36 @@ function bluetooth() {
     session = s;
   }
   return session.bluetooth;
+}
+
+async function knownDevices() {
+  const reply = await bluetooth().dbus.call(
+    new Message({ destination: "org.bluez", path: "/", interface: "org.freedesktop.DBus.ObjectManager", member: "GetManagedObjects" }),
+  );
+  const out = [];
+  for (const ifaces of Object.values(reply.body[0])) {
+    const d = ifaces["org.bluez.Device1"];
+    if (d) out.push({ address: d.Address?.value, name: d.Name?.value });
+  }
+  return out;
+}
+
+async function deviceFor(adapter, address) {
+  const cache = session.devices;
+  if (!cache.has(address)) cache.set(address, await adapter.getDevice(address));
+  return cache.get(address);
+}
+
+function releaseOthers(gatt, keep) {
+  for (const svc of Object.values(gatt._services ?? {})) {
+    for (const ch of Object.values(svc._characteristics ?? {})) if (ch !== keep) ch.helper?.removeListeners?.();
+  }
+}
+
+async function releaseChannel(channel) {
+  await channel.stopNotifications().catch(() => {});
+  channel.removeAllListeners("valuechanged");
+  channel.helper?.removeListeners?.();
 }
 
 export class NiimbotBluezClient extends NiimbotAbstractClient {
@@ -39,18 +71,17 @@ export class NiimbotBluezClient extends NiimbotAbstractClient {
     const adapter = await bluetooth().defaultAdapter();
     if (!(await adapter.isPowered())) throw new Error("Bluetooth adapter is powered off");
     const deadline = Date.now() + timeoutMs;
-    const want = this.address.toLowerCase();
     let startedDiscovery = false;
     try {
       while (Date.now() < deadline) {
-        for (const addr of await adapter.devices()) {
-          const dev = await adapter.getDevice(addr);
-          const name = await dev.getName().catch(() => undefined);
-          const hit = want ? addr.toLowerCase() === want || name?.toLowerCase() === want : PRINTER_NAME.test(name ?? "");
-          if (hit) {
-            this.deviceName = name ?? addr;
-            return dev;
-          }
+        const want = this.address.toLowerCase();
+        const matches = want
+          ? (d) => d.address?.toLowerCase() === want || d.name?.toLowerCase() === want
+          : (d) => PRINTER_NAME.test(d.name ?? "");
+        const hit = (await knownDevices()).find(matches);
+        if (hit) {
+          this.deviceName = hit.name ?? hit.address;
+          return deviceFor(adapter, hit.address);
         }
         if (!startedDiscovery && !(await adapter.isDiscovering())) {
           await adapter.startDiscovery();
@@ -73,12 +104,16 @@ export class NiimbotBluezClient extends NiimbotAbstractClient {
       const gatt = await dev.gatt();
       const service = await gatt.getPrimaryService(SERVICE);
       const channel = await service.getCharacteristic(CHARACTERISTIC);
+      releaseOthers(gatt, channel);
+      this.channel = channel;
       channel.on("valuechanged", (buf) => this.processRawPacket(new Uint8Array(buf)));
       await channel.startNotifications();
+      dev.removeAllListeners("disconnect");
       dev.once("disconnect", () => this.onDisconnected());
       this.device = dev;
-      this.channel = channel;
     } catch (e) {
+      if (this.channel) await releaseChannel(this.channel);
+      this.channel = undefined;
       await dev.disconnect().catch(() => {});
       throw e;
     }
@@ -91,7 +126,7 @@ export class NiimbotBluezClient extends NiimbotAbstractClient {
   onDisconnected() {
     if (!this.device) return;
     this.stopHeartbeat();
-    this.channel?.removeAllListeners("valuechanged");
+    if (this.channel) releaseChannel(this.channel);
     this.device = undefined;
     this.channel = undefined;
     this.emit("disconnect", new DisconnectEvent());
@@ -104,10 +139,7 @@ export class NiimbotBluezClient extends NiimbotAbstractClient {
   async disconnect() {
     this.stopHeartbeat();
     const dev = this.device;
-    if (this.channel) {
-      await this.channel.stopNotifications().catch(() => {});
-      this.channel.removeAllListeners("valuechanged");
-    }
+    if (this.channel) await releaseChannel(this.channel);
     this.device = undefined;
     this.channel = undefined;
     if (dev) {
