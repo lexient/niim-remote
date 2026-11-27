@@ -50,6 +50,7 @@ mcp "mcp tools/list" "sorted(t['name'] for t in r['tools'])==['preview','print',
   '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 mcp "mcp preview text"         "r['content'][0]['mimeType']=='image/png' and r['content'][1]['type']=='text'" "$(call preview '{"text":"Hello","border":true}')"
 mcp "mcp preview image"        "r['content'][0]['mimeType']=='image/png' and 'grey' not in r['content'][1]['text']" "$(call preview "{\"image\":\"$PNG\"}")"
+mcp "mcp preview long word"    "'No print problems' in r['content'][1]['text']" "$(call preview '{"text":"Pneumonoultramicroscopicsilicovolcanoconiosis"}')"
 mcp "mcp preview nothing"      "r.get('isError')" "$(call preview '{}')"
 mcp "mcp preview both"         "r.get('isError')" "$(call preview "{\"text\":\"x\",\"image\":\"$PNG\"}")"
 mcp "mcp preview bad image"    "r.get('isError')" "$(call preview '{"image":"bm90YW5pbWFnZQ=="}')"

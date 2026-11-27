@@ -51,18 +51,31 @@ function threshold(canvas, level = 128) {
   return canvas;
 }
 
-function wrapLines(ctx, text, maxWidth) {
+function breakWord(ctx, word, maxWidth) {
+  if (ctx.measureText(word).width <= maxWidth) return [word];
+  for (let k = 2; k <= word.length; k++) {
+    const n = Math.ceil(word.length / k);
+    const parts = [];
+    for (let i = 0; i < word.length; i += n) parts.push(word.slice(i, i + n));
+    const hyphenated = parts.map((p, i) => (i < parts.length - 1 ? p + "-" : p));
+    if (hyphenated.every((p) => ctx.measureText(p).width <= maxWidth)) return hyphenated;
+  }
+  return [...word];
+}
+
+function wrapLines(ctx, text, maxWidth, breakWords = false) {
   const out = [];
   for (const para of text.split(/\r?\n/)) {
-    const words = para.split(/\s+/).filter(Boolean);
+    let words = para.split(/\s+/).filter(Boolean);
     if (words.length === 0) {
       out.push("");
       continue;
     }
+    if (breakWords) words = words.flatMap((w) => breakWord(ctx, w, maxWidth));
     let line = words[0];
     for (const word of words.slice(1)) {
       const candidate = `${line} ${word}`;
-      if (ctx.measureText(candidate).width <= maxWidth) line = candidate;
+      if (!line.endsWith("-") && ctx.measureText(candidate).width <= maxWidth) line = candidate;
       else {
         out.push(line);
         line = word;
@@ -73,10 +86,12 @@ function wrapLines(ctx, text, maxWidth) {
   return out;
 }
 
-function layoutText(ctx, text, family, maxW, maxH) {
+const MIN_UNBROKEN_PX = 20;
+
+function fitText(ctx, text, family, maxW, maxH, breakWords) {
   for (let size = 72; size >= 8; size--) {
     ctx.font = `${size}px ${family}`;
-    const lines = wrapLines(ctx, text, maxW);
+    const lines = wrapLines(ctx, text, maxW, breakWords);
     const lineHeight = Math.round(size * 1.15);
     const widest = Math.max(...lines.map((l) => ctx.measureText(l).width));
     if (widest <= maxW && lines.length * lineHeight - (lineHeight - size) <= maxH) {
@@ -84,7 +99,14 @@ function layoutText(ctx, text, family, maxW, maxH) {
     }
   }
   ctx.font = `8px ${family}`;
-  return { size: 8, lines: wrapLines(ctx, text, maxW), lineHeight: 9 };
+  return { size: 8, lines: wrapLines(ctx, text, maxW, true), lineHeight: 9 };
+}
+
+function layoutText(ctx, text, family, maxW, maxH) {
+  const whole = fitText(ctx, text, family, maxW, maxH, false);
+  if (whole.size >= MIN_UNBROKEN_PX) return whole;
+  const broken = fitText(ctx, text, family, maxW, maxH, true);
+  return broken.size > whole.size ? broken : whole;
 }
 
 export function renderText(text, { border = false, bold = false } = {}) {
