@@ -88,6 +88,16 @@ test("the keep-alive contacts the printer when idle", async (t) => {
   assert.ok(await waitFor(() => client.heartbeats >= 2), `heartbeats ${client.heartbeats}`);
 });
 
+test("a keep-alive without an answer is reported", async (t) => {
+  const lines = [];
+  const client = new FakeClient();
+  client.fetchHeartbeatData = async () => undefined;
+  const printer = createPrinter({ client, profile, idleDisconnectMs: 5, keepaliveMs: 10, log: (line) => lines.push(line) });
+  t.after(() => printer.stop());
+  printer.start();
+  assert.ok(await waitFor(() => lines.includes("keep-alive failed: the printer did not answer")));
+});
+
 test("no keep-alive unless configured", async (t) => {
   const { client, printer } = setup();
   t.after(() => printer.stop());

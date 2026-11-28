@@ -79,6 +79,7 @@ export class BluezClient extends NiimbotAbstractClient {
   constructor(address = "") {
     super();
     this.address = address;
+    this.heartbeatAutoStart = false;
     this.deviceName = undefined;
     this.link = undefined;
   }

@@ -6,7 +6,6 @@ const { ImageEncoder, PageColorType, LabelType } = createRequire(import.meta.url
 
 const CONNECT_TIMEOUT_MS = 30_000;
 const CONNECT_ATTEMPTS = 2;
-const HEARTBEAT_FAILURES_BEFORE_DISCONNECT = 5;
 const STATUS_POLL_MS = 500;
 const STATUS_TIMEOUT_MS = 8_000;
 
@@ -36,9 +35,6 @@ export function createPrinter({
   let lastError;
 
   client.on("disconnect", () => log("printer disconnected"));
-  client.on("heartbeatfailed", (e) => {
-    if (e.failedAttempts >= HEARTBEAT_FAILURES_BEFORE_DISCONNECT) client.disconnect();
-  });
 
   function scheduleIdleDisconnect() {
     clearTimeout(idleTimer);
@@ -54,7 +50,9 @@ export function createPrinter({
     if (!(keepaliveMs > 0)) return;
     clearTimeout(keepaliveTimer);
     keepaliveTimer = setTimeout(() => {
-      withPrinter(() => client.fetchHeartbeatData()).then(
+      withPrinter(async () => {
+        if (!(await client.fetchHeartbeatData())) throw new Error("the printer did not answer");
+      }).then(
         () => log("keep-alive ok"),
         (e) => log(`keep-alive failed: ${e.message}`),
       );
