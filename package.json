@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node src/main.js",
     "test": "node --test --test-timeout=30000",
-    "test:live": "scripts/live_test.sh"
+    "test:live": "scripts/live_test.sh",
+    "lint": "eslint .",
+    "icons": "node scripts/build_icons.js"
   },
   "engines": {
     "node": ">=22"
@@ -23,5 +25,12 @@
   "overrides": {
     "usocket": "file:./stubs/usocket",
     "xml2js": "^0.6.2"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "17.14.0",
+    "lucide-static": "1.82.0"
   }
 }
