@@ -44,6 +44,20 @@ test("a printer that cannot be reached is unavailable", async (t) => {
   assert.equal(client.connected, false);
 });
 
+test("a brief Bluetooth error is retried once", async (t) => {
+  const { client, printer } = setup({ failFirstConnect: "le-connection-abort-by-local" });
+  t.after(() => printer.stop());
+  assert.equal((await printer.status()).online, true);
+  assert.equal(client.connects, 2);
+});
+
+test("a missing printer is not retried", async (t) => {
+  const { client, printer } = setup({ failConnect: new PrinterUnavailable("No printer found") });
+  t.after(() => printer.stop());
+  await assert.rejects(printer.status(), PrinterUnavailable);
+  assert.equal(client.connects, 1);
+});
+
 test("a failure during printing disconnects and reports a printer error", async (t) => {
   const { client, printer } = setup({ failPrint: "out of paper" });
   t.after(() => printer.stop());

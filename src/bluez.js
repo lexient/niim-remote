@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import dbus from "dbus-next";
+import { PrinterUnavailable } from "./errors.js";
 
 const require = createRequire(import.meta.url);
 const { NiimbotAbstractClient, ConnectResult, ConnectEvent, DisconnectEvent, RawPacketSentEvent, Utils } =
@@ -94,11 +95,11 @@ export class BluezClient extends NiimbotAbstractClient {
 
   async findDevice(step) {
     const adapterPath = (await step(managedObjects())).find((o) => o.interfaces[ADAPTER])?.path;
-    if (!adapterPath) throw new Error("No Bluetooth adapter found");
+    if (!adapterPath) throw new PrinterUnavailable("No Bluetooth adapter found");
     const adapterObject = await step(bus().getProxyObject(BLUEZ, adapterPath));
     const adapter = adapterObject.getInterface(ADAPTER);
     const adapterProps = adapterObject.getInterface(PROPERTIES);
-    if (!(await step(adapterProps.Get(ADAPTER, "Powered"))).value) throw new Error("Bluetooth adapter is powered off");
+    if (!(await step(adapterProps.Get(ADAPTER, "Powered"))).value) throw new PrinterUnavailable("Bluetooth adapter is powered off");
 
     const deadline = Date.now() + FIND_TIMEOUT_MS;
     let scanning = false;
@@ -120,7 +121,7 @@ export class BluezClient extends NiimbotAbstractClient {
       if (scanning) await adapter.StopDiscovery().catch(() => {});
     }
     const who = this.address ? `Printer ${this.address} not found` : "No printer found";
-    throw new Error(`${who}. Is it switched on and in range?`);
+    throw new PrinterUnavailable(`${who}. Is it switched on and in range?`);
   }
 
   async waitForServices(step, deviceProps) {

@@ -5,9 +5,10 @@ import { PrinterError, PrinterUnavailable } from "./errors.js";
 const { ImageEncoder, PageColorType, LabelType } = createRequire(import.meta.url)("@mmote/niimbluelib");
 
 const CONNECT_TIMEOUT_MS = 30_000;
+const CONNECT_ATTEMPTS = 2;
+const HEARTBEAT_FAILURES_BEFORE_DISCONNECT = 5;
 const STATUS_POLL_MS = 500;
 const STATUS_TIMEOUT_MS = 8_000;
-const HEARTBEAT_FAILURES_BEFORE_DISCONNECT = 5;
 
 function labelsLeft(rfid) {
   const tag = rfid?.labelRfidInfo;
@@ -69,8 +70,16 @@ export function createPrinter({
       connectTimeoutMs,
     );
     try {
-      const info = await client.connect({ signal: abort.signal });
-      log(`connected to ${info.deviceName}`);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const info = await client.connect({ signal: abort.signal });
+          log(`connected to ${info.deviceName}`);
+          return;
+        } catch (e) {
+          if (e instanceof PrinterUnavailable || abort.signal.aborted || attempt >= CONNECT_ATTEMPTS) throw e;
+          log(`connecting failed (${e.message}), trying again`);
+        }
+      }
     } catch (e) {
       throw e instanceof PrinterUnavailable ? e : new PrinterUnavailable(e.message);
     } finally {

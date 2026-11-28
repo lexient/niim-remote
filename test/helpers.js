@@ -37,7 +37,7 @@ export function inkCount(label) {
 }
 
 export class FakeClient extends EventEmitter {
-  constructor({ connectMs = 0, failConnect, failPrint } = {}) {
+  constructor({ connectMs = 0, failConnect, failFirstConnect, failPrint } = {}) {
     super();
     this.address = "";
     this.deviceName = "D110-TEST";
@@ -51,6 +51,7 @@ export class FakeClient extends EventEmitter {
     this.aborted = false;
     this.connectMs = connectMs;
     this.failConnect = failConnect;
+    this.failFirstConnect = failFirstConnect;
     this.failPrint = failPrint;
     this.protocol = { newPrintTask: (name, options) => this.task(name, options) };
   }
@@ -67,7 +68,8 @@ export class FakeClient extends EventEmitter {
       }
       setTimeout(resolve, this.connectMs);
     });
-    if (this.failConnect) throw new Error(this.failConnect);
+    if (this.failConnect) throw this.failConnect instanceof Error ? this.failConnect : new Error(this.failConnect);
+    if (this.failFirstConnect && this.connects === 1) throw new Error(this.failFirstConnect);
     this.connected = true;
     return { deviceName: this.deviceName };
   }
