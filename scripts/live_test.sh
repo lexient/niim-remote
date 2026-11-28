@@ -39,9 +39,10 @@ check "empty text -> 400"         400 application/json "${J[@]}" -d '{"text":"  
 check "copies 0 -> 400"           400 application/json "${J[@]}" -d '{"text":"x","copies":0}' "$BASE/print"
 check "copies 999 -> 400"         400 application/json "${J[@]}" -d '{"text":"x","copies":999}' "$BASE/print"
 check "unknown field -> 400"      400 application/json "${J[@]}" -d '{"text":"x","quantity":1}' "$BASE/print"
+check "cross-site print -> 403"   403 application/json -H 'Origin: https://example.com' -d 'x' "$BASE/print"
 check "unknown path -> 404"       404 application/json "$BASE/nope"
 check "GET /mcp -> 405"           405 application/json "$BASE/mcp"
-check "OPTIONS -> 204"            204 "" -X OPTIONS "$BASE/print"
+check "OPTIONS -> 405"            405 application/json -X OPTIONS "$BASE/print"
 
 mcp() {
   local name=$1 assert=$2 body=$3

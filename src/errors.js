@@ -11,6 +11,12 @@ export class BadRequest extends HttpError {
   }
 }
 
+export class Forbidden extends HttpError {
+  constructor(message) {
+    super(403, message);
+  }
+}
+
 export class NotFound extends HttpError {
   constructor(message) {
     super(404, message);

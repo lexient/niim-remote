@@ -73,6 +73,16 @@ describe("with a working printer", () => {
     assert.equal(broken.status, 400);
   });
 
+  test("other websites cannot print", async () => {
+    const before = printer.printed.length;
+    const response = await fetch(`${base}/print`, { method: "POST", headers: { Origin: "https://evil.example" }, body: "Hello" });
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
+    assert.equal(printer.printed.length, before);
+    const own = await fetch(`${base}/print`, { method: "POST", headers: { Origin: base }, body: "Hello" });
+    assert.equal(own.status, 200);
+  });
+
   test("unknown paths and methods", async () => {
     assert.equal((await fetch(`${base}/nope`)).status, 404);
     assert.equal((await fetch(`${base}/print`)).status, 405);

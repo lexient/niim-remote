@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import { toPng } from "./bitmap.js";
-import { BadRequest, HttpError, NotFound, PayloadTooLarge } from "./errors.js";
+import { BadRequest, Forbidden, HttpError, NotFound, PayloadTooLarge } from "./errors.js";
 import { fontFamilies } from "./fonts.js";
 import { printFields } from "./labels.js";
 import { handleMcp } from "./mcp.js";
@@ -27,7 +27,7 @@ function readBody(req) {
 
 function send(res, status, body, type = "application/json", headers = {}) {
   const data = type === "application/json" ? `${JSON.stringify(body, null, 2)}\n` : body;
-  res.writeHead(status, { "Content-Type": type, "Access-Control-Allow-Origin": "*", ...headers });
+  res.writeHead(status, { "Content-Type": type, ...headers });
   res.end(data);
 }
 
@@ -68,6 +68,18 @@ async function labelInput(req, url) {
   return input;
 }
 
+function rejectCrossSite(req) {
+  const origin = req.headers.origin;
+  if (origin === undefined) return;
+  let host;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    host = undefined;
+  }
+  if (host !== req.headers.host) throw new Forbidden("cross-site requests are not allowed");
+}
+
 export function createHttpServer({ labels, printer, version, log = console.log }) {
   const geo = labels.geometry;
 
@@ -76,10 +88,7 @@ export function createHttpServer({ labels, printer, version, log = console.log }
     const label = await labels.render(labels.parseLabel(input));
     if (!realistic) return send(res, 200, toPng(label.canvas), "image/png");
     const { canvas, warnings } = labels.simulate(label);
-    return send(res, 200, toPng(canvas), "image/png", {
-      "X-Label-Warnings": JSON.stringify(warnings),
-      "Access-Control-Expose-Headers": "X-Label-Warnings",
-    });
+    return send(res, 200, toPng(canvas), "image/png", { "X-Label-Warnings": JSON.stringify(warnings) });
   }
 
   const routes = [
@@ -171,20 +180,13 @@ export function createHttpServer({ labels, printer, version, log = console.log }
   async function route(req, res) {
     const url = new URL(req.url, "http://localhost");
     const path = url.pathname.replace(/\/+$/, "") || "/";
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "*",
-      });
-      return res.end();
-    }
     const matches = routes.filter((r) => r.path === path);
     const match = matches.find((r) => r.method === req.method);
     if (!match) {
       if (matches.length) throw new HttpError(405, `use ${matches.map((r) => r.method).join(" or ")} for ${path}`);
       throw new NotFound("not found; see GET /api");
     }
+    if (req.method !== "GET") rejectCrossSite(req);
     await match.handle(req, res, url);
   }
 
