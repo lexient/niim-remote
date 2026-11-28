@@ -2,6 +2,8 @@
 
 Control your Niimbot label printer remotely. HTTP API, web page and MCP server, over BlueZ.
 
+<img src="docs/labels.jpg" width="49%"> <img src="docs/printing.gif" width="49%">
+
 Needs Linux with BlueZ, and Docker or Node 22+. `profile.json` is set up for a D110 with 30 x 15 mm labels.
 
 ## Setup
