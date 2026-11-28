@@ -15,7 +15,7 @@ test("icons expand to Lucide drawings", async () => {
 });
 
 test("an unknown icon suggests similar names", async () => {
-  await assert.rejects(l.render({ svg: svg('<icon name="fridge"/>') }), /unknown icon "fridge".*refrigerator/);
+  await assert.rejects(l.render({ svg: svg('<icon name="carot"/>') }), /unknown icon "carot".*carrot/);
   assert.ok(suggestIcons("printer").includes("printer"));
 });
 

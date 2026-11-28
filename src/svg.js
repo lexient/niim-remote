@@ -11,6 +11,18 @@ const LUCIDE_GRID = 24;
 
 const lucide = JSON.parse(readFileSync(new URL("../assets/lucide.json", import.meta.url), "utf8"));
 
+function editDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
 export function suggestIcons(query, limit = 8) {
   const slug = query.toLowerCase().replace(/[^a-z0-9]+/g, "-");
   const words = slug.split("-").filter(Boolean);
@@ -19,6 +31,8 @@ export function suggestIcons(query, limit = 8) {
     let score = 0;
     if (name === slug) score += 100;
     if (name.includes(slug)) score += 20;
+    const typos = editDistance(slug, name);
+    if (typos <= 2) score += 15 - 5 * typos;
     for (const word of words) {
       if (name.split("-").includes(word)) score += 10;
       if (tags.includes(word)) score += 6;
