@@ -18,74 +18,83 @@ const FIND_TIMEOUT_MS = 15_000;
 const SERVICES_TIMEOUT_MS = 10_000;
 const POLL_MS = 500;
 
-let systemBus;
-let objectManager;
-let busFailure;
-
-function bus() {
-  if (!systemBus) {
-    const b = dbus.systemBus();
-    busFailure = new Promise((_, reject) => {
-      b.on("error", (e) => {
-        if (systemBus === b) closeBus();
-        reject(new Error(`D-Bus: ${e.message}`));
-      });
-    });
-    busFailure.catch(() => {});
-    systemBus = b;
+function unwrap(interfaces) {
+  const out = {};
+  for (const [name, props] of Object.entries(interfaces)) {
+    out[name] = Object.fromEntries(Object.entries(props).map(([key, variant]) => [key, variant.value]));
   }
-  return systemBus;
+  return out;
 }
 
-export function closeBus() {
-  systemBus?.disconnect();
-  systemBus = undefined;
-  objectManager = undefined;
-}
-
-async function managedObjects() {
-  objectManager ??= bus()
-    .getProxyObject(BLUEZ, "/")
-    .then((root) => root.getInterface(OBJECT_MANAGER))
-    .catch((e) => {
-      objectManager = undefined;
-      throw e;
-    });
-  const objects = await (await objectManager).GetManagedObjects();
-  return Object.entries(objects).map(([path, interfaces]) => {
-    const unwrapped = {};
-    for (const [name, props] of Object.entries(interfaces)) {
-      unwrapped[name] = Object.fromEntries(Object.entries(props).map(([key, variant]) => [key, variant.value]));
-    }
-    return { path, interfaces: unwrapped };
+function abortion(signal) {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
 }
 
-function stepper(signal) {
-  bus();
-  const stops = [busFailure];
-  if (signal) {
-    const aborted = new Promise((_, reject) => {
-      if (signal.aborted) reject(signal.reason);
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-    aborted.catch(() => {});
-    stops.push(aborted);
-  }
-  return (promise) => Promise.race([promise, ...stops]);
-}
-
 export class BluezClient extends NiimbotAbstractClient {
-  constructor(address = "") {
+  constructor(address = "", { openBus = () => dbus.systemBus(), findTimeoutMs = FIND_TIMEOUT_MS } = {}) {
     super();
+    this.setHeartbeatAutoStart(false);
     this.address = address;
-    this.heartbeatAutoStart = false;
+    this.openBus = openBus;
+    this.findTimeoutMs = findTimeoutMs;
     this.deviceName = undefined;
     this.link = undefined;
+    this.session = undefined;
   }
 
   getType() {
     return "bluetooth";
+  }
+
+  bus() {
+    if (!this.session) {
+      const bus = this.openBus();
+      const session = { bus, objectManager: undefined, failed: undefined };
+      session.failed = new Promise((_, reject) => {
+        bus.on("error", (e) => {
+          if (this.session === session) this.close();
+          reject(new Error(`D-Bus: ${e.message}`));
+        });
+      });
+      session.failed.catch(() => {});
+      this.session = session;
+    }
+    return this.session;
+  }
+
+  close() {
+    this.session?.bus.disconnect();
+    this.session = undefined;
+  }
+
+  stepper(signal) {
+    const stops = [this.bus().failed];
+    if (signal) {
+      const aborted = abortion(signal);
+      aborted.catch(() => {});
+      stops.push(aborted);
+    }
+    return (promise) => Promise.race([promise, ...stops]);
+  }
+
+  async managedObjects() {
+    const session = this.bus();
+    session.objectManager ??= session.bus
+      .getProxyObject(BLUEZ, "/")
+      .then((root) => root.getInterface(OBJECT_MANAGER))
+      .catch((e) => {
+        session.objectManager = undefined;
+        throw e;
+      });
+    const objects = await (await session.objectManager).GetManagedObjects();
+    return Object.entries(objects).map(([path, interfaces]) => ({ path, interfaces: unwrap(interfaces) }));
+  }
+
+  async proxy(path) {
+    return this.bus().bus.getProxyObject(BLUEZ, path);
   }
 
   matches(device) {
@@ -95,18 +104,18 @@ export class BluezClient extends NiimbotAbstractClient {
   }
 
   async findDevice(step) {
-    const adapterPath = (await step(managedObjects())).find((o) => o.interfaces[ADAPTER])?.path;
+    const adapterPath = (await step(this.managedObjects())).find((o) => o.interfaces[ADAPTER])?.path;
     if (!adapterPath) throw new PrinterUnavailable("No Bluetooth adapter found");
-    const adapterObject = await step(bus().getProxyObject(BLUEZ, adapterPath));
+    const adapterObject = await step(this.proxy(adapterPath));
     const adapter = adapterObject.getInterface(ADAPTER);
     const adapterProps = adapterObject.getInterface(PROPERTIES);
     if (!(await step(adapterProps.Get(ADAPTER, "Powered"))).value) throw new PrinterUnavailable("Bluetooth adapter is powered off");
 
-    const deadline = Date.now() + FIND_TIMEOUT_MS;
+    const deadline = Date.now() + this.findTimeoutMs;
     let scanning = false;
     try {
       while (Date.now() < deadline) {
-        const hit = (await step(managedObjects())).find((o) => o.interfaces[DEVICE] && this.matches(o.interfaces[DEVICE]));
+        const hit = (await step(this.managedObjects())).find((o) => o.interfaces[DEVICE] && this.matches(o.interfaces[DEVICE]));
         if (hit) {
           const device = hit.interfaces[DEVICE];
           this.deviceName = device.Name ?? device.Address;
@@ -136,9 +145,9 @@ export class BluezClient extends NiimbotAbstractClient {
 
   async connect({ signal } = {}) {
     await this.disconnect();
-    const step = stepper(signal);
+    const step = this.stepper(signal);
     const devicePath = await this.findDevice(step);
-    const deviceObject = await step(bus().getProxyObject(BLUEZ, devicePath));
+    const deviceObject = await step(this.proxy(devicePath));
     const link = {
       device: deviceObject.getInterface(DEVICE),
       deviceProps: deviceObject.getInterface(PROPERTIES),
@@ -154,11 +163,11 @@ export class BluezClient extends NiimbotAbstractClient {
     try {
       await step(link.device.Connect());
       await this.waitForServices(step, link.deviceProps);
-      const found = (await step(managedObjects())).find(
+      const found = (await step(this.managedObjects())).find(
         (o) => o.path.startsWith(`${devicePath}/`) && o.interfaces[CHARACTERISTIC]?.UUID?.toLowerCase() === PRINTER_CHARACTERISTIC_UUID,
       );
       if (!found) throw new Error("This device does not look like a Niimbot printer");
-      const characteristicObject = await step(bus().getProxyObject(BLUEZ, found.path));
+      const characteristicObject = await step(this.proxy(found.path));
       link.characteristic = characteristicObject.getInterface(CHARACTERISTIC);
       link.characteristicProps = characteristicObject.getInterface(PROPERTIES);
       link.characteristicProps.on("PropertiesChanged", link.onValue);
@@ -180,7 +189,6 @@ export class BluezClient extends NiimbotAbstractClient {
     const link = this.link;
     this.link = undefined;
     if (!link) return undefined;
-    this.stopHeartbeat();
     link.characteristicProps?.removeListener("PropertiesChanged", link.onValue);
     link.deviceProps.removeListener("PropertiesChanged", link.onDevice);
     return link;

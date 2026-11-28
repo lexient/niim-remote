@@ -133,6 +133,8 @@ npm run test:live http://<server>:8740 # checks a running server; add "print" to
 npm run icons                          # rebuild assets/lucide.json from lucide-static
 ```
 
+The Bluetooth client is tested against BlueZ faked in memory, replaying packets recorded from a D110 (`test/fixtures/d110.dump`, serial numbers replaced), so run `npm test` after upgrading niimbluelib.
+
 `package.json` overrides two packages pulled in by `dbus-next`: `usocket` is replaced by a stub, because `dbus-next` falls back to plain sockets without it and the native build is not needed, and `xml2js` is raised to 0.6 for a security fix.
 
 ## Licence

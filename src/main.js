@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { BluezClient, closeBus } from "./bluez.js";
+import { BluezClient } from "./bluez.js";
 import { loadConfig } from "./config.js";
 import { createHttpServer } from "./http.js";
 import { createLabels } from "./labels.js";
@@ -8,8 +8,9 @@ import { createPrinter } from "./printer.js";
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const config = loadConfig();
 const labels = createLabels(config.profile, { maxCopies: config.maxCopies });
+const client = new BluezClient(config.printer);
 const printer = createPrinter({
-  client: new BluezClient(config.printer),
+  client,
   profile: config.profile,
   idleDisconnectMs: config.idleDisconnectMs,
   keepaliveMs: config.keepaliveMs,
@@ -26,7 +27,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     console.log(`${signal}, shutting down`);
     server.close();
     await printer.stop();
-    closeBus();
+    client.close();
     process.exit(0);
   });
 }
