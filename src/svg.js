@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
+import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import { luminance } from "./bitmap.js";
 import { BadRequest } from "./errors.js";
 import { realFamily } from "./fonts.js";
@@ -46,74 +47,130 @@ export function suggestIcons(query, limit = 8) {
     .map(([, name]) => name);
 }
 
-function attributes(source) {
-  const out = {};
-  for (const m of source.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out[m[1]] = m[2] ?? m[3];
-  return out;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ELEMENTS = new Set([
+  "svg", "g", "defs", "symbol", "use", "title", "desc", "metadata", "style",
+  "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "image",
+  "text", "tspan", "textPath",
+  "linearGradient", "radialGradient", "stop", "pattern", "clipPath", "mask", "marker",
+]);
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+const LINK_ATTRIBUTES = new Set(["href", "xlink:href"]);
+
+function parse(source) {
+  const parser = new DOMParser({
+    xmlns: { xlink: XLINK_NS },
+    onError(level, message) {
+      if (level !== "warning") throw new BadRequest(`could not parse svg: ${message}`);
+    },
+  });
+  try {
+    return parser.parseFromString(source, "image/svg+xml");
+  } catch (e) {
+    throw e instanceof BadRequest ? e : new BadRequest(`could not parse svg: ${e.message}`);
+  }
 }
 
 function number(value, fallback) {
-  return value === undefined || value === "" || Number.isNaN(Number(value)) ? fallback : Number(value);
+  return value === null || value === "" || Number.isNaN(Number(value)) ? fallback : Number(value);
 }
 
-function expandIcons(svg) {
-  return svg.replace(/<icon\b([^>]*?)\/?>(?:\s*<\/icon>)?/g, (_, source) => {
-    const attrs = attributes(source);
-    const name = (attrs.name ?? "").trim();
-    const body = lucide.icons[name];
-    if (!body) {
-      const similar = suggestIcons(name);
-      throw new BadRequest(`unknown icon "${name}".${similar.length ? ` Similar: ${similar.join(", ")}` : ""}`);
+function isLocal(target) {
+  return target.startsWith("#") || target.startsWith("data:");
+}
+
+function checkCss(css) {
+  if (/@import/i.test(css)) throw new BadRequest("svg may not use @import");
+  for (const m of css.matchAll(/url\(\s*["']?([^"')\s]*)/gi)) {
+    if (!isLocal(m[1])) throw new BadRequest("svg url() must point to #fragments or data: URIs");
+  }
+}
+
+function expandIcon(doc, icon) {
+  const name = (icon.getAttribute("name") ?? "").trim();
+  const body = lucide.icons[name];
+  if (!body) {
+    const similar = suggestIcons(name);
+    throw new BadRequest(`unknown icon "${name}".${similar.length ? ` Similar: ${similar.join(", ")}` : ""}`);
+  }
+  const size = number(icon.getAttribute("size"), LUCIDE_GRID);
+  const x = number(icon.getAttribute("x"), 0);
+  const y = number(icon.getAttribute("y"), 0);
+  const strokeWidth = number(icon.getAttribute("stroke-width"), 2);
+  const group = parse(
+    `<g xmlns="${SVG_NS}" transform="translate(${x} ${y}) scale(${size / LUCIDE_GRID})" fill="none" stroke="#000" ` +
+      `stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round">${body.replaceAll("currentColor", "#000")}</g>`,
+  ).documentElement;
+  icon.parentNode.replaceChild(doc.importNode(group, true), icon);
+}
+
+function swapFamilies(list) {
+  return list
+    .split(",")
+    .map((name) => {
+      const real = realFamily(name);
+      return real ? `'${real}'` : name.trim();
+    })
+    .join(", ");
+}
+
+function mapCssFonts(css) {
+  return css.replace(/font-family\s*:\s*([^;}]+)/g, (_, list) => `font-family: ${swapFamilies(list)}`);
+}
+
+function cssFontSizes(css) {
+  return [...css.matchAll(/font-size\s*:\s*([\d.]+)/g)].map((m) => Number(m[1]));
+}
+
+function walk(node, visit) {
+  visit(node);
+  for (const child of Array.from(node.childNodes)) walk(child, visit);
+}
+
+function sanitise(doc) {
+  const fontSizes = [];
+  walk(doc, (node) => {
+    if (node.nodeType === node.PROCESSING_INSTRUCTION_NODE && node.target !== "xml") {
+      throw new BadRequest("svg may not contain processing instructions");
     }
-    const size = number(attrs.size, LUCIDE_GRID);
-    return (
-      `<g transform="translate(${number(attrs.x, 0)} ${number(attrs.y, 0)}) scale(${size / LUCIDE_GRID})" ` +
-      `fill="none" stroke="#000" stroke-width="${number(attrs["stroke-width"], 2)}" ` +
-      `stroke-linecap="round" stroke-linejoin="round">${body.replaceAll("currentColor", "#000")}</g>`
-    );
+    if (node.nodeType !== node.ELEMENT_NODE) return;
+    if (node.namespaceURI !== SVG_NS || !ELEMENTS.has(node.localName)) {
+      throw new BadRequest(`svg element <${node.nodeName}> is not supported`);
+    }
+    for (const attr of Array.from(node.attributes)) {
+      const name = attr.name;
+      if (/^on/i.test(name)) throw new BadRequest(`svg event attribute ${name} is not allowed`);
+      if (LINK_ATTRIBUTES.has(name) && !isLocal(attr.value.trim())) throw new BadRequest("svg links must be #fragments or data: URIs");
+      checkCss(attr.value);
+      if (name === "font-family") node.setAttribute(name, swapFamilies(attr.value));
+      if (name === "style") node.setAttribute(name, mapCssFonts(attr.value));
+      if (name === "font-size" && !Number.isNaN(parseFloat(attr.value))) fontSizes.push(parseFloat(attr.value));
+      if (name === "style") fontSizes.push(...cssFontSizes(attr.value));
+    }
+    if (node.localName === "style") {
+      const css = node.textContent;
+      checkCss(css);
+      fontSizes.push(...cssFontSizes(css));
+      while (node.firstChild) node.removeChild(node.firstChild);
+      node.appendChild(node.ownerDocument.createTextNode(mapCssFonts(css)));
+    }
   });
+  return fontSizes.length ? Math.min(...fontSizes) : undefined;
 }
 
-function mapFonts(svg) {
-  const swap = (list) =>
-    list
-      .split(",")
-      .map((name) => {
-        const real = realFamily(name);
-        return real ? `'${real}'` : name.trim();
-      })
-      .join(", ");
-  return svg
-    .replace(/font-family\s*=\s*"([^"]*)"/g, (_, v) => `font-family="${swap(v)}"`)
-    .replace(/font-family\s*=\s*'([^']*)'/g, (_, v) => `font-family="${swap(v.replaceAll('"', "'"))}"`)
-    .replace(/font-family\s*:\s*([^;"']+(?:'[^']*'[^;"']*)*)/g, (_, v) => `font-family: ${swap(v)}`);
-}
-
-function checkSafe(svg) {
-  if (Buffer.byteLength(svg) > MAX_SVG_BYTES) throw new BadRequest("svg too large (max 1 MB)");
-  if (!/<svg\b/.test(svg)) throw new BadRequest("not an svg document");
-  if (/<!DOCTYPE|<!ENTITY/i.test(svg)) throw new BadRequest("svg may not contain DOCTYPE or ENTITY");
-  for (const m of svg.matchAll(/(?:xlink:)?href\s*=\s*["']([^"']*)["']/g)) {
-    if (!m[1].startsWith("#") && !m[1].startsWith("data:")) throw new BadRequest("svg links must be #fragments or data: URIs");
-  }
-  for (const m of svg.matchAll(/url\(\s*["']?([^"')\s]*)/gi)) {
-    if (!m[1].startsWith("#") && !m[1].startsWith("data:")) throw new BadRequest("svg url() must point to #fragments or data: URIs");
-  }
-  if (/@import/i.test(svg)) throw new BadRequest("svg may not use @import");
-}
-
-function sizeRoot(svg, width, height) {
-  return svg.replace(/<svg\b([^>]*?)(\/?)>/, (_, source, selfClosing) => {
-    let attrs = source.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/g, "");
-    if (!/\sviewBox\s*=/.test(attrs)) attrs += ` viewBox="0 0 ${width} ${height}"`;
-    if (!/\sxmlns\s*=/.test(attrs)) attrs += ' xmlns="http://www.w3.org/2000/svg"';
-    return `<svg${attrs} width="${width * SUPERSAMPLE}" height="${height * SUPERSAMPLE}"${selfClosing}>`;
-  });
-}
-
-function smallestFontSize(svg) {
-  const sizes = [...svg.matchAll(/font-size\s*[=:]\s*["']?\s*([\d.]+)/g)].map((m) => Number(m[1]));
-  return sizes.length ? Math.min(...sizes) : undefined;
+function prepare(source, width, height) {
+  if (Buffer.byteLength(source) > MAX_SVG_BYTES) throw new BadRequest("svg too large (max 1 MB)");
+  const doc = parse(source);
+  if (doc.doctype) throw new BadRequest("svg may not contain DOCTYPE or ENTITY");
+  const root = doc.documentElement;
+  if (!root || root.localName !== "svg") throw new BadRequest("not an svg document");
+  for (const icon of Array.from(root.getElementsByTagName("icon"))) expandIcon(doc, icon);
+  const minFontPx = sanitise(doc);
+  if (!root.hasAttribute("viewBox")) root.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  root.setAttribute("xmlns", SVG_NS);
+  root.setAttribute("width", String(width * SUPERSAMPLE));
+  root.setAttribute("height", String(height * SUPERSAMPLE));
+  return { svg: new XMLSerializer().serializeToString(doc), minFontPx };
 }
 
 function downsample(rgba, width, height) {
@@ -140,12 +197,10 @@ function downsample(rgba, width, height) {
 }
 
 export async function renderSvg(geo, source) {
-  const svg = String(source);
-  checkSafe(svg);
-  const prepared = sizeRoot(mapFonts(expandIcons(svg)), geo.width, geo.height);
+  const { svg, minFontPx } = prepare(String(source), geo.width, geo.height);
   let img;
   try {
-    img = await loadImage(Buffer.from(prepared));
+    img = await loadImage(Buffer.from(svg));
   } catch (e) {
     throw new BadRequest(`could not render svg: ${e.message}`);
   }
@@ -157,5 +212,5 @@ export async function renderSvg(geo, source) {
   ctx.fillRect(0, 0, bigWidth, bigHeight);
   ctx.drawImage(img, 0, 0, bigWidth, bigHeight);
   const canvas = downsample(ctx.getImageData(0, 0, bigWidth, bigHeight).data, geo.width, geo.height);
-  return { canvas, info: { kind: "svg", minFontPx: smallestFontSize(prepared) } };
+  return { canvas, info: { kind: "svg", minFontPx } };
 }
