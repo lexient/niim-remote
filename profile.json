@@ -2,6 +2,7 @@
   "print_task": "D110",
   "print_direction": "left",
   "density": 3,
+  "dots_per_mm": 8,
   "label_mm": [
     30,
     15

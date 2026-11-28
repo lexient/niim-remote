@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Label printer</title>
+  <style>
+    body { font: 16px system-ui; max-width: 32rem; margin: 2rem auto; padding: 0 1rem; }
+    textarea { width: 100%; font: inherit; }
+    img { width: 100%; margin: 1rem 0 0.3rem; }
+    button { font: inherit; padding: 0.4rem 1rem; }
+    code { font-size: 0.85em; }
+    #warnings { color: #a40; font-size: 0.9em; }
+    #copies { width: 3rem; }
+  </style>
+</head>
+<body>
+  <h1>Label printer</h1>
+  <textarea id="text" rows="2">Hello</textarea>
+  <label><input type="checkbox" id="border"> Border</label>
+  <label><input type="checkbox" id="bold"> Bold</label>
+  <label>Copies <input type="number" id="copies" value="1" min="1"></label>
+  <img id="preview" alt="preview">
+  <div id="warnings"></div>
+  <button id="print">Print</button> <span id="result"></span>
+  <p><code id="example"></code> &middot; <a href="/status">status</a> &middot; <a href="/api">API</a> &middot; MCP at <code>/mcp</code></p>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const label = () => ({ text: $("text").value, border: $("border").checked, bold: $("bold").checked });
+    let latest = 0;
+
+    async function refresh() {
+      if (!$("text").value.trim()) return;
+      const request = ++latest;
+      const params = new URLSearchParams({ ...label(), realistic: true });
+      const response = await fetch(`/preview?${params}`);
+      if (request !== latest || !response.ok) return;
+      $("warnings").textContent = JSON.parse(response.headers.get("X-Label-Warnings") || "[]").join(" ");
+      const old = $("preview").src;
+      $("preview").src = URL.createObjectURL(await response.blob());
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    }
+
+    async function print() {
+      $("result").textContent = "Printing...";
+      $("print").disabled = true;
+      try {
+        const response = await fetch("/print", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...label(), copies: Number($("copies").value) }),
+        });
+        const body = await response.json();
+        $("result").textContent = response.ok ? `Printed ${body.printed} in ${body.seconds}s` : `Error: ${body.error}`;
+      } finally {
+        $("print").disabled = false;
+      }
+    }
+
+    for (const id of ["text", "border", "bold"]) $(id).addEventListener("input", refresh);
+    $("print").addEventListener("click", print);
+    $("example").textContent = `curl -d "Hello" http://${location.host}/print`;
+    refresh();
+  </script>
+</body>
+</html>

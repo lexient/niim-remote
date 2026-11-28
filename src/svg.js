@@ -1,27 +1,72 @@
-import { readFileSync, existsSync } from "node:fs";
-import { createCanvas, loadImage, GlobalFonts } from "@napi-rs/canvas";
+import { readFileSync } from "node:fs";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
+import { luminance } from "./bitmap.js";
+import { BadRequest } from "./errors.js";
+import { realFamily } from "./fonts.js";
 
-const FAMILIES = {
-  Sans: ["Liberation Sans", "Arial"],
-  Serif: ["Liberation Serif", "Times New Roman"],
-  Mono: ["Liberation Mono", "Courier New"],
-  Condensed: ["Liberation Sans Narrow", "Arial Narrow"],
-};
-const installed = new Set(GlobalFonts.families.map((f) => f.family));
-const fontMap = {};
-for (const [name, candidates] of Object.entries(FAMILIES)) {
-  const real = candidates.find((c) => installed.has(c));
-  if (real) fontMap[name.toLowerCase()] = real;
+export const MAX_SVG_BYTES = 1024 * 1024;
+const SUPERSAMPLE = 4;
+const INK_COVERAGE = 0.4;
+const LUCIDE_GRID = 24;
+
+const lucide = JSON.parse(readFileSync(new URL("../assets/lucide.json", import.meta.url), "utf8"));
+
+export function suggestIcons(query, limit = 8) {
+  const slug = query.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const words = slug.split("-").filter(Boolean);
+  const scored = [];
+  for (const [name, tags] of Object.entries(lucide.tags)) {
+    let score = 0;
+    if (name === slug) score += 100;
+    if (name.includes(slug)) score += 20;
+    for (const word of words) {
+      if (name.split("-").includes(word)) score += 10;
+      if (tags.includes(word)) score += 6;
+      if (tags.some((tag) => tag.includes(word))) score += 2;
+    }
+    if (score) scored.push([score - name.length / 100, name]);
+  }
+  return scored
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, limit)
+    .map(([, name]) => name);
 }
-export const fontFamilies = Object.keys(FAMILIES).filter((n) => fontMap[n.toLowerCase()]);
+
+function attributes(source) {
+  const out = {};
+  for (const m of source.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out[m[1]] = m[2] ?? m[3];
+  return out;
+}
+
+function number(value, fallback) {
+  return value === undefined || value === "" || Number.isNaN(Number(value)) ? fallback : Number(value);
+}
+
+function expandIcons(svg) {
+  return svg.replace(/<icon\b([^>]*?)\/?>(?:\s*<\/icon>)?/g, (_, source) => {
+    const attrs = attributes(source);
+    const name = (attrs.name ?? "").trim();
+    const body = lucide.icons[name];
+    if (!body) {
+      const similar = suggestIcons(name);
+      throw new BadRequest(`unknown icon "${name}".${similar.length ? ` Similar: ${similar.join(", ")}` : ""}`);
+    }
+    const size = number(attrs.size, LUCIDE_GRID);
+    return (
+      `<g transform="translate(${number(attrs.x, 0)} ${number(attrs.y, 0)}) scale(${size / LUCIDE_GRID})" ` +
+      `fill="none" stroke="#000" stroke-width="${number(attrs["stroke-width"], 2)}" ` +
+      `stroke-linecap="round" stroke-linejoin="round">${body.replaceAll("currentColor", "#000")}</g>`
+    );
+  });
+}
 
 function mapFonts(svg) {
   const swap = (list) =>
     list
       .split(",")
-      .map((f) => {
-        const real = fontMap[f.trim().replace(/^["']|["']$/g, "").toLowerCase()];
-        return real ? `'${real}'` : f.trim();
+      .map((name) => {
+        const real = realFamily(name);
+        return real ? `'${real}'` : name.trim();
       })
       .join(", ");
   return svg
@@ -30,122 +75,69 @@ function mapFonts(svg) {
     .replace(/font-family\s*:\s*([^;"']+(?:'[^']*'[^;"']*)*)/g, (_, v) => `font-family: ${swap(v)}`);
 }
 
-const lucide = JSON.parse(readFileSync(new URL("../assets/lucide.json", import.meta.url), "utf8"));
-
-export function suggestIcons(query, n = 8) {
-  const q = query.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const words = q.split("-").filter(Boolean);
-  const scored = [];
-  for (const [name, tags] of Object.entries(lucide.tags)) {
-    let score = 0;
-    if (name === q) score += 100;
-    if (name.includes(q)) score += 20;
-    for (const w of words) {
-      if (name.split("-").includes(w)) score += 10;
-      if (tags.includes(w)) score += 6;
-      if (tags.some((t) => t.includes(w))) score += 2;
-    }
-    if (score) scored.push([score - name.length / 100, name]);
-  }
-  return scored.sort((a, b) => b[0] - a[0]).slice(0, n).map(([, name]) => name);
-}
-
-function attrs(s) {
-  const out = {};
-  for (const m of s.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out[m[1]] = m[2] ?? m[3];
-  return out;
-}
-
-const num = (v, d) => (v === undefined || v === "" || Number.isNaN(Number(v)) ? d : Number(v));
-
-function expandIcons(svg) {
-  return svg.replace(/<icon\b([^>]*?)\/?>(?:\s*<\/icon>)?/g, (_, raw) => {
-    const a = attrs(raw);
-    const name = (a.name ?? "").trim();
-    const inner = lucide.icons[name];
-    if (!inner) {
-      const like = suggestIcons(name);
-      throw Object.assign(new Error(`unknown icon "${name}".${like.length ? ` Similar: ${like.join(", ")}` : ""}`), { status: 400 });
-    }
-    const size = num(a.size, 24);
-    return (
-      `<g transform="translate(${num(a.x, 0)} ${num(a.y, 0)}) scale(${size / 24})" fill="none" stroke="#000" ` +
-      `stroke-width="${num(a["stroke-width"], 2)}" stroke-linecap="round" stroke-linejoin="round">` +
-      inner.replaceAll("currentColor", "#000") +
-      "</g>"
-    );
-  });
-}
-
-const SS = 4;
-const MAX_SVG = 1024 * 1024;
-
-function check(svg) {
-  if (svg.length > MAX_SVG) throw Object.assign(new Error("svg too large (max 1 MB)"), { status: 400 });
-  if (/<!DOCTYPE|<!ENTITY/i.test(svg)) throw Object.assign(new Error("svg may not contain DOCTYPE or ENTITY"), { status: 400 });
+function checkSafe(svg) {
+  if (Buffer.byteLength(svg) > MAX_SVG_BYTES) throw new BadRequest("svg too large (max 1 MB)");
+  if (!/<svg\b/.test(svg)) throw new BadRequest("not an svg document");
+  if (/<!DOCTYPE|<!ENTITY/i.test(svg)) throw new BadRequest("svg may not contain DOCTYPE or ENTITY");
   for (const m of svg.matchAll(/(?:xlink:)?href\s*=\s*["']([^"']*)["']/g)) {
-    if (!m[1].startsWith("#") && !m[1].startsWith("data:")) {
-      throw Object.assign(new Error("svg links must be #fragments or data: URIs"), { status: 400 });
-    }
+    if (!m[1].startsWith("#") && !m[1].startsWith("data:")) throw new BadRequest("svg links must be #fragments or data: URIs");
   }
-  if (!/<svg\b/.test(svg)) throw Object.assign(new Error("not an svg document"), { status: 400 });
 }
 
-function sizeRoot(svg, W, H) {
-  return svg.replace(/<svg\b([^>]*)>/, (_, raw) => {
-    let a = raw.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/g, "");
-    if (!/\sviewBox\s*=/.test(a)) a += ` viewBox="0 0 ${W} ${H}"`;
-    if (!/\sxmlns\s*=/.test(a)) a += ' xmlns="http://www.w3.org/2000/svg"';
-    return `<svg${a} width="${W * SS}" height="${H * SS}">`;
+function sizeRoot(svg, width, height) {
+  return svg.replace(/<svg\b([^>]*)>/, (_, source) => {
+    let attrs = source.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/g, "");
+    if (!/\sviewBox\s*=/.test(attrs)) attrs += ` viewBox="0 0 ${width} ${height}"`;
+    if (!/\sxmlns\s*=/.test(attrs)) attrs += ' xmlns="http://www.w3.org/2000/svg"';
+    return `<svg${attrs} width="${width * SUPERSAMPLE}" height="${height * SUPERSAMPLE}">`;
   });
 }
 
-function fontSizes(svg) {
-  const sizes = [];
-  for (const m of svg.matchAll(/font-size\s*[=:]\s*["']?\s*([\d.]+)/g)) sizes.push(Number(m[1]));
-  return sizes;
+function smallestFontSize(svg) {
+  const sizes = [...svg.matchAll(/font-size\s*[=:]\s*["']?\s*([\d.]+)/g)].map((m) => Number(m[1]));
+  return sizes.length ? Math.min(...sizes) : undefined;
 }
 
-export async function renderSvgToCanvas(svgText, W, H) {
-  let svg = String(svgText);
-  check(svg);
-  svg = sizeRoot(mapFonts(expandIcons(svg)), W, H);
-  let img;
-  try {
-    img = await loadImage(Buffer.from(svg));
-  } catch (e) {
-    throw Object.assign(new Error(`could not render svg: ${e.message}`), { status: 400 });
-  }
-  const big = createCanvas(W * SS, H * SS);
-  const bctx = big.getContext("2d");
-  bctx.fillStyle = "#fff";
-  bctx.fillRect(0, 0, W * SS, H * SS);
-  bctx.drawImage(img, 0, 0, W * SS, H * SS);
-  const src = bctx.getImageData(0, 0, W * SS, H * SS).data;
-
-  const out = createCanvas(W, H);
+function downsample(rgba, width, height) {
+  const out = createCanvas(width, height);
   const ctx = out.getContext("2d");
-  const dst = ctx.createImageData(W, H);
-  const d = dst.data;
-  const cut = 255 * 0.6;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
+  const img = ctx.createImageData(width, height);
+  const d = img.data;
+  const rowStride = width * SUPERSAMPLE;
+  const cutoff = 255 * (1 - INK_COVERAGE);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
       let sum = 0;
-      for (let yy = 0; yy < SS; yy++) {
-        let i = ((y * SS + yy) * W * SS + x * SS) * 4;
-        for (let xx = 0; xx < SS; xx++, i += 4) {
-          const a = src[i + 3] / 255;
-          sum += (0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]) * a + 255 * (1 - a);
-        }
+      for (let sy = 0; sy < SUPERSAMPLE; sy++) {
+        let i = ((y * SUPERSAMPLE + sy) * rowStride + x * SUPERSAMPLE) * 4;
+        for (let sx = 0; sx < SUPERSAMPLE; sx++, i += 4) sum += luminance(rgba, i);
       }
-      const v = sum / (SS * SS) < cut ? 0 : 255;
-      const o = (y * W + x) * 4;
-      d[o] = d[o + 1] = d[o + 2] = v;
+      const o = (y * width + x) * 4;
+      d[o] = d[o + 1] = d[o + 2] = sum / SUPERSAMPLE ** 2 < cutoff ? 0 : 255;
       d[o + 3] = 255;
     }
   }
-  ctx.putImageData(dst, 0, 0);
-  const sizes = fontSizes(svg);
-  out.meta = { kind: "svg", minFontPx: sizes.length ? Math.min(...sizes) : undefined };
+  ctx.putImageData(img, 0, 0);
   return out;
+}
+
+export async function renderSvg(geo, source) {
+  const svg = String(source);
+  checkSafe(svg);
+  const prepared = sizeRoot(mapFonts(expandIcons(svg)), geo.width, geo.height);
+  let img;
+  try {
+    img = await loadImage(Buffer.from(prepared));
+  } catch (e) {
+    throw new BadRequest(`could not render svg: ${e.message}`);
+  }
+  const bigWidth = geo.width * SUPERSAMPLE;
+  const bigHeight = geo.height * SUPERSAMPLE;
+  const big = createCanvas(bigWidth, bigHeight);
+  const ctx = big.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, bigWidth, bigHeight);
+  ctx.drawImage(img, 0, 0, bigWidth, bigHeight);
+  const canvas = downsample(ctx.getImageData(0, 0, bigWidth, bigHeight).data, geo.width, geo.height);
+  return { canvas, info: { kind: "svg", minFontPx: smallestFontSize(prepared) } };
 }
