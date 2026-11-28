@@ -10,7 +10,7 @@ mock.method(console, "warn", () => {});
 
 function setup(address = "", options = {}) {
   const bluez = new FakeBluez(options);
-  const client = new BluezClient(address, { openBus: () => bluez, findTimeoutMs: 100 });
+  const client = new BluezClient(address, { openBus: () => bluez, findTimeoutMs: 1200 });
   return { bluez, client };
 }
 
@@ -42,7 +42,15 @@ test("finds the printer by address or name", async () => {
 test("a printer that isn't there is reported after scanning", async () => {
   const { bluez, client } = setup("B1-OTHER");
   await assert.rejects(client.connect(), (e) => e instanceof PrinterUnavailable && /B1-OTHER not found/.test(e.message));
-  assert.deepEqual(bluez.calls, ["StartDiscovery", "StopDiscovery"]);
+  assert.deepEqual(bluez.calls, ["SetDiscoveryFilter le", "StartDiscovery", "StopDiscovery"]);
+});
+
+test("the classic Bluetooth twin of a printer is skipped in favour of a fresh LE scan", async () => {
+  const { bluez, client } = setup("", { visible: false, classicTwin: true });
+  await client.connect();
+  assert.equal(client.isConnected(), true);
+  assert.deepEqual(bluez.calls.slice(0, 3), ["SetDiscoveryFilter le", "StartDiscovery", "StopDiscovery"]);
+  await client.disconnect();
 });
 
 test("a powered-off adapter is reported", async () => {

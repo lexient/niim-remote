@@ -20,7 +20,7 @@ export function loadDump(name) {
 }
 
 export class FakeBluez extends EventEmitter {
-  constructor({ dump = loadDump("d110.dump"), name = "D110-TEST000001", address = "00:11:22:33:44:55", powered = true, visible = true, hangOnConnect = false } = {}) {
+  constructor({ dump = loadDump("d110.dump"), name = "D110-TEST000001", address = "00:11:22:33:44:55", powered = true, visible = true, classicTwin = false, hangOnConnect = false } = {}) {
     super();
     this.dump = dump;
     this.devicePath = `${ADAPTER_PATH}/dev_${address.replaceAll(":", "_")}`;
@@ -28,6 +28,7 @@ export class FakeBluez extends EventEmitter {
     this.device = { Name: name, Address: address };
     this.powered = powered;
     this.visible = visible;
+    this.classicTwin = classicTwin;
     this.hangOnConnect = hangOnConnect;
     this.connected = false;
     this.calls = [];
@@ -52,6 +53,11 @@ export class FakeBluez extends EventEmitter {
 
   objects() {
     const objects = { [ADAPTER_PATH]: { "org.bluez.Adapter1": { Powered: variant(this.powered) } } };
+    if (this.classicTwin) {
+      objects[`${ADAPTER_PATH}/dev_99_88_77_66_55_44`] = {
+        "org.bluez.Device1": { Name: variant(this.device.Name), Address: variant("99:88:77:66:55:44"), Class: variant(263808) },
+      };
+    }
     if (this.visible) {
       objects[this.devicePath] = { "org.bluez.Device1": { Name: variant(this.device.Name), Address: variant(this.device.Address) } };
     }
@@ -78,7 +84,11 @@ export class FakeBluez extends EventEmitter {
       interfaces["org.freedesktop.DBus.ObjectManager"] = { GetManagedObjects: async () => this.objects() };
     } else if (path === ADAPTER_PATH) {
       interfaces["org.bluez.Adapter1"] = {
-        StartDiscovery: async () => this.call("StartDiscovery"),
+        SetDiscoveryFilter: async (filter) => this.call(`SetDiscoveryFilter ${filter.Transport.value}`),
+        StartDiscovery: async () => {
+          this.call("StartDiscovery");
+          this.visible = true;
+        },
         StopDiscovery: async () => this.call("StopDiscovery"),
       };
       interfaces["org.freedesktop.DBus.Properties"] = this.propertiesInterface((iface, name) => (name === "Powered" ? this.powered : false));

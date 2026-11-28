@@ -98,6 +98,7 @@ export class BluezClient extends NiimbotAbstractClient {
   }
 
   matches(device) {
+    if ("Class" in device) return false;
     const wanted = this.address.toLowerCase();
     if (!wanted) return PRINTER_NAME.test(device.Name ?? "");
     return device.Address?.toLowerCase() === wanted || device.Name?.toLowerCase() === wanted;
@@ -122,6 +123,7 @@ export class BluezClient extends NiimbotAbstractClient {
           return hit.path;
         }
         if (!scanning && !(await step(adapterProps.Get(ADAPTER, "Discovering"))).value) {
+          await step(adapter.SetDiscoveryFilter({ Transport: new dbus.Variant("s", "le") }));
           await step(adapter.StartDiscovery());
           scanning = true;
         }
