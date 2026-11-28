@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { createCanvas, loadImage, GlobalFonts } from "@napi-rs/canvas";
+import { renderSvgToCanvas } from "./svg.js";
 
 const profilePath = process.env.PROFILE ?? new URL("../profile.json", import.meta.url).pathname;
 export const profile = JSON.parse(readFileSync(profilePath, "utf8"));
@@ -153,6 +154,10 @@ export async function renderImage(bytes, { thresholdLevel = 128 } = {}) {
   return canvas;
 }
 
+export function renderSvg(svg) {
+  return renderSvgToCanvas(svg, W, H);
+}
+
 function midGreyShare(d) {
   let inked = 0;
   let grey = 0;
@@ -237,11 +242,14 @@ function printWarnings(canvas, black) {
   const warnings = [];
   let clipped = 0;
   let gaps = 0;
+  let unsafe = 0;
+  const b = safeBox();
   const at = (x, y) => x >= 0 && x < W && y >= 0 && y < H && black[y * W + x];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       if (black[y * W + x]) {
         if (!onSticker(x + 0.5, y + 0.5)) clipped++;
+        else if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) unsafe++;
       } else if ((at(x - 1, y) && at(x + 1, y)) || (at(x, y - 1) && at(x, y + 1))) {
         gaps++;
       }
@@ -252,6 +260,14 @@ function printWarnings(canvas, black) {
     warnings.push(`${gaps} one-pixel gaps between dark areas; they narrow or close up in print, so fine detail may blur.`);
   }
   const m = canvas.meta ?? {};
+  if (unsafe > 0 && m.kind === "svg") {
+    warnings.push(
+      `${unsafe} dark pixels are outside the safe area (x ${b.x0}-${b.x1}, y ${b.y0}-${b.y1}); they sit close to the sticker edge and may be cut off.`,
+    );
+  }
+  if (m.kind === "svg" && m.minFontPx !== undefined && m.minFontPx < 11) {
+    warnings.push(`Smallest font-size is ${m.minFontPx}; below about 11 text is hard to read on this printer.`);
+  }
   if (m.kind === "text") {
     const capMm = (m.fontPx * 0.72) / 8;
     if (capMm < 1.2) warnings.push(`Capital letters are only ${capMm.toFixed(1)} mm tall; this is hard to read. Use fewer words.`);

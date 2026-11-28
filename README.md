@@ -32,7 +32,8 @@ Open `http://localhost:8740`.
 
 ```sh
 curl -d "Hello" http://localhost:8740/print
-curl "http://localhost:8740/preview?text=Hello" -o preview.png
+curl "http://localhost:8740/preview?text=Hello&realistic=1" -o preview.png
+curl --data-binary @label.svg -H "Content-Type: image/svg+xml" http://localhost:8740/print
 ```
 
 `GET /api` lists every endpoint.
@@ -43,4 +44,8 @@ curl "http://localhost:8740/preview?text=Hello" -o preview.png
 claude mcp add --transport http niimbot http://localhost:8740/mcp
 ```
 
-Tools: `preview`, `print`, `printer_status`. Labels can be plain text or an image.
+Tools: `preview`, `print`, `printer_status`. Labels can be plain text, an image, or an SVG layout with Lucide icons.
+
+## Licence
+
+Lucide icons are under the ISC licence, see `assets/LUCIDE-LICENSE`.

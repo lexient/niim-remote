@@ -2,7 +2,8 @@ import http from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
-import { renderText, renderImage, renderProof, renderRealistic, toPng, profile } from "./render.js";
+import { renderText, renderImage, renderSvg, renderProof, renderRealistic, toPng, profile, safeBox } from "./render.js";
+import { fontFamilies } from "./svg.js";
 import { printCanvas, status, connectionState, printableAreaMm, shutdown } from "./printer.js";
 
 const PORT = Number(process.env.PORT ?? 8740);
@@ -45,6 +46,7 @@ async function labelFromRequest(req, url) {
   const type = (req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   let opts = { ...q };
   let image;
+  let svg;
   if (req.method === "POST") {
     const body = await readBody(req);
     if (type === "application/json") {
@@ -54,6 +56,9 @@ async function labelFromRequest(req, url) {
         throw new HttpError(400, "invalid JSON");
       }
       if (opts.image) image = Buffer.from(String(opts.image).replace(/^data:[^,]*,/, ""), "base64");
+      if (opts.svg) svg = String(opts.svg);
+    } else if (type === "image/svg+xml") {
+      svg = body.toString("utf8");
     } else if (type.startsWith("image/") || type === "application/octet-stream") {
       image = body;
     } else if (body.length) {
@@ -62,7 +67,9 @@ async function labelFromRequest(req, url) {
   }
   const quantity = opts.quantity === undefined ? 1 : Number(opts.quantity);
   let canvas;
-  if (image) {
+  if (svg) {
+    canvas = await renderSvg(svg);
+  } else if (image) {
     try {
       canvas = await renderImage(image);
     } catch (e) {
@@ -71,13 +78,15 @@ async function labelFromRequest(req, url) {
   } else if (opts.text && String(opts.text).trim()) {
     canvas = renderText(String(opts.text), { border: truthy(opts.border), bold: truthy(opts.bold) });
   } else {
-    throw new HttpError(400, 'send "text" or an image');
+    throw new HttpError(400, 'send "text", "svg" or an image');
   }
   return { canvas, quantity, opts };
 }
 
 function buildMcpServer() {
   const [len, wid] = printableAreaMm();
+  const b = safeBox();
+  const [W, H] = profile.image_px;
   const server = new McpServer(
     { name: "niim-remote", version: "1.0.0" },
     {
@@ -85,21 +94,30 @@ function buildMcpServer() {
         `Prints ${profile.label_mm[0]} x ${profile.label_mm[1]} mm stickers (printable area about ${len} x ${wid} mm) ` +
         "on a thermal label printer. Black only, no grey. " +
         "Every print uses a real label, so call preview first unless the request is clear. " +
-        "Previews closely match real prints; fix anything listed under Warnings before printing. " +
-        "Short text (1-3 words or 2 short lines) prints largest.",
+        "Previews closely match real prints; fix anything listed under Warnings before printing.\n\n" +
+        "Simple labels: send text. It is centred, wrapped and sized to fill the label; 1-3 words or 2 short lines print largest.\n\n" +
+        "Layouts (icons, corners, several styles, tables, alignment): send svg. " +
+        `Use viewBox="0 0 ${W} ${H}": one unit is one printer dot (0.125 mm), x runs along the label. ` +
+        `Keep everything inside x ${b.x0}-${b.x1}, y ${b.y0}-${b.y1}. ` +
+        `Fonts: font-family ${fontFamilies.join(", ")}, with font-weight="bold" and font-style="italic". ` +
+        'Align with text-anchor="start|middle|end" (y is the baseline). SVG text does not wrap: break lines yourself. ' +
+        'Icons: <icon name="carrot" x="24" y="4" size="32"/> places any Lucide icon (lucide.dev names); an unknown name returns suggestions. ' +
+        "Use font-size 12 or more and lines at least 2 units thick; thin italic serif breaks up.",
     },
   );
 
   const label = {
     text: z.string().max(200).optional().describe('Label text; "\\n" for a new line. Long text wraps and shrinks to fit.'),
+    svg: z.string().optional().describe("Instead of text: an SVG layout on the printer's dot grid (see instructions)"),
     image: z.string().optional().describe("Instead of text: a base64 PNG, JPEG, WebP or GIF, scaled to fit"),
     border: z.boolean().optional().describe("Box around the text"),
     bold: z.boolean().optional(),
   };
 
-  async function render({ text, image, border, bold }) {
-    const given = [text?.trim() && "text", image && "image"].filter(Boolean);
-    if (given.length !== 1) throw new Error("send exactly one of text or image");
+  async function render({ text, svg, image, border, bold }) {
+    const given = [text?.trim() && "text", svg && "svg", image && "image"].filter(Boolean);
+    if (given.length !== 1) throw new Error("send exactly one of text, svg or image");
+    if (svg) return renderSvg(svg);
     if (image) return renderImage(Buffer.from(image.replace(/^data:[^,]*,/, ""), "base64"));
     return renderText(text, { border, bold });
   }
@@ -205,8 +223,9 @@ const API_DOC = {
     "GET /preview?text=...&border=1&bold=1": "PNG of the exact bitmap sent to the printer",
     "GET /preview?text=...&realistic=1": "PNG simulating the printed sticker on its backing; warnings in the X-Label-Warnings header (JSON array)",
     "POST /preview": "same body as /print, returns PNG (add ?realistic=1 for the simulation)",
-    "POST /print": 'JSON {"text": "...", "border": true, "bold": false, "quantity": 1}, or {"image": "<base64>"}; or a text/plain or image/* body. Options can also go in the query string.',
+    "POST /print": 'JSON {"text": "...", "border": true, "bold": false, "quantity": 1}, {"svg": "<svg ...>"} or {"image": "<base64>"}; or a text/plain, image/svg+xml or image/* body. Options can also go in the query string.',
     "POST /print/proof": "print the calibration proof label",
+    svg: `SVG is drawn 1:1 on the ${profile.image_px[0]}x${profile.image_px[1]} dot grid (viewBox 0 0 ${profile.image_px[0]} ${profile.image_px[1]}). Safe area x ${safeBox().x0}-${safeBox().x1}, y ${safeBox().y0}-${safeBox().y1}. Fonts: ${fontFamilies.join(", ")}. <icon name="carrot" x y size/> inserts a Lucide icon.`,
     "POST /mcp": "MCP (Streamable HTTP, stateless). Tools: preview, print, printer_status",
   },
   examples: [

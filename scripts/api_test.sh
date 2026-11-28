@@ -26,6 +26,13 @@ check "GET /preview realistic"     200 image/png "$BASE/preview?text=Hi&realisti
 check "POST /preview image realistic" 200 image/png -H 'Content-Type: image/png' --data-binary @"$TMP/t.png" "$BASE/preview?realistic=1"
 w=$(curl -sS -m 60 -o /dev/null -D - "$BASE/preview?realistic=1&text=$(python3 -c 'import urllib.parse;print(urllib.parse.quote("word "*40))')" | tr -d '\r' | sed -n 's/^[Xx]-[Ll]abel-[Ww]arnings: //p')
 if [[ $w == '['*'"'* ]]; then pass=$((pass+1)); echo "ok    realistic warnings header ($w)" | cut -c1-110; else fail=$((fail+1)); echo "FAIL  realistic warnings header: '$w'"; fi
+SVG='<svg viewBox="0 0 240 96"><icon name="carrot" x="22" y="4" size="32"/><text x="60" y="30" font-family="Sans" font-weight="bold" font-size="22">Carrots</text><text x="225" y="88" text-anchor="end" font-family="Mono" font-size="14">28/11/26</text></svg>'
+SVGJ=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$SVG")
+check "POST /preview json svg"    200 image/png "${J[@]}" -d "{\"svg\":$SVGJ}" "$BASE/preview?realistic=1"
+check "POST /preview svg body"    200 image/png -H 'Content-Type: image/svg+xml' --data-binary "$SVG" "$BASE/preview"
+check "svg unknown icon -> 400"   400 application/json -H 'Content-Type: image/svg+xml' --data-binary '<svg><icon name="fridge"/></svg>' "$BASE/preview"
+check "svg file link -> 400"      400 application/json -H 'Content-Type: image/svg+xml' --data-binary '<svg><image href="file:///etc/passwd"/></svg>' "$BASE/preview"
+check "svg entity -> 400"         400 application/json -H 'Content-Type: image/svg+xml' --data-binary '<!DOCTYPE x [<!ENTITY a "b">]><svg/>' "$BASE/preview"
 check "bad image -> 400"          400 application/json -H 'Content-Type: image/png' --data-binary notanimage "$BASE/preview"
 check "bad json -> 400"           400 application/json "${J[@]}" -d '{oops' "$BASE/preview"
 check "empty text -> 400"         400 application/json "${J[@]}" -d '{"text":"  "}' "$BASE/preview"
@@ -44,13 +51,16 @@ mcp() {
 }
 call() { printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "$1" "$2"; }
 
-mcp "mcp initialize" "r['serverInfo']['name']=='niim-remote' and 'preview' in r.get('instructions','')" \
+mcp "mcp initialize" "r['serverInfo']['name']=='niim-remote' and 'preview' in r.get('instructions','') and '<icon' in r.get('instructions','')" \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
 mcp "mcp tools/list" "sorted(t['name'] for t in r['tools'])==['preview','print','printer_status']" \
   '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 mcp "mcp preview text"         "r['content'][0]['mimeType']=='image/png' and r['content'][1]['type']=='text'" "$(call preview '{"text":"Hello","border":true}')"
 mcp "mcp preview image"        "r['content'][0]['mimeType']=='image/png' and 'grey' not in r['content'][1]['text']" "$(call preview "{\"image\":\"$PNG\"}")"
 mcp "mcp preview long word"    "'No print problems' in r['content'][1]['text']" "$(call preview '{"text":"Pneumonoultramicroscopicsilicovolcanoconiosis"}')"
+mcp "mcp preview svg"          "r['content'][0]['mimeType']=='image/png' and 'No print problems' in r['content'][1]['text']" "$(call preview "{\"svg\":$SVGJ}")"
+mcp "mcp preview svg+text"     "r.get('isError')" "$(call preview "{\"svg\":$SVGJ,\"text\":\"x\"}")"
+mcp "mcp unknown icon"         "r.get('isError') and 'refrigerator' in r['content'][0]['text']" "$(call preview '{"svg":"<svg><icon name=\"fridge\"/></svg>"}')"
 mcp "mcp preview nothing"      "r.get('isError')" "$(call preview '{}')"
 mcp "mcp preview both"         "r.get('isError')" "$(call preview "{\"text\":\"x\",\"image\":\"$PNG\"}")"
 mcp "mcp preview bad image"    "r.get('isError')" "$(call preview '{"image":"bm90YW5pbWFnZQ=="}')"
