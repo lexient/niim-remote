@@ -82,14 +82,18 @@ function checkSafe(svg) {
   for (const m of svg.matchAll(/(?:xlink:)?href\s*=\s*["']([^"']*)["']/g)) {
     if (!m[1].startsWith("#") && !m[1].startsWith("data:")) throw new BadRequest("svg links must be #fragments or data: URIs");
   }
+  for (const m of svg.matchAll(/url\(\s*["']?([^"')\s]*)/gi)) {
+    if (!m[1].startsWith("#") && !m[1].startsWith("data:")) throw new BadRequest("svg url() must point to #fragments or data: URIs");
+  }
+  if (/@import/i.test(svg)) throw new BadRequest("svg may not use @import");
 }
 
 function sizeRoot(svg, width, height) {
-  return svg.replace(/<svg\b([^>]*)>/, (_, source) => {
+  return svg.replace(/<svg\b([^>]*?)(\/?)>/, (_, source, selfClosing) => {
     let attrs = source.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/g, "");
     if (!/\sviewBox\s*=/.test(attrs)) attrs += ` viewBox="0 0 ${width} ${height}"`;
     if (!/\sxmlns\s*=/.test(attrs)) attrs += ' xmlns="http://www.w3.org/2000/svg"';
-    return `<svg${attrs} width="${width * SUPERSAMPLE}" height="${height * SUPERSAMPLE}">`;
+    return `<svg${attrs} width="${width * SUPERSAMPLE}" height="${height * SUPERSAMPLE}"${selfClosing}>`;
   });
 }
 

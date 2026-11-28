@@ -30,6 +30,9 @@ test("unsafe documents are rejected", async () => {
   const cases = [
     '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg/>',
     svg('<image href="http://example.com/a.png" width="10" height="10"/>'),
+    svg('<rect width="10" height="10" fill="url(http://example.com/a.svg#p)"/>'),
+    svg("<style>@import url(#x);</style>"),
+    svg('<rect style="fill: url(\'file:///etc/passwd\')" width="9" height="9"/>'),
     "<html/>",
   ];
   for (const source of cases) await assert.rejects(l.render({ svg: source }), BadRequest, source);

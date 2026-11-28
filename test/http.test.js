@@ -36,7 +36,7 @@ describe("with a working printer", () => {
     assert.equal(plain.headers.get("content-type"), "image/png");
     const realistic = await fetch(`${base}/preview?text=Hello&realistic=1`);
     assert.deepEqual(JSON.parse(realistic.headers.get("x-label-warnings")), []);
-    const posted = await fetch(`${base}/preview`, { method: "POST", headers: { "Content-Type": "image/svg+xml" }, body: '<svg viewBox="0 0 240 96"></svg>' });
+    const posted = await fetch(`${base}/preview`, { method: "POST", headers: { "Content-Type": "image/svg+xml" }, body: '<svg viewBox="0 0 240 96"/>' });
     assert.equal(posted.status, 200);
   });
 
